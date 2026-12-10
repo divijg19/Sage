@@ -1,52 +1,21 @@
 # `Sage` (_Chronicle_)
 
-> **A local-first, event-sourced developer cognition engine for capturing decisions, reasoning, and meaning over time.**
+> A local-first, event-sourced developer cognition engine for capturing decisions, reasoning, and meaning over time.
 
-`Sage` captures not just _what_ you did—but **why** you did it.
-
-It is a time-aware personal system for developers who want to preserve context, reasoning, and conceptual understanding over time.
-
-## Install
-
-The installer supports Linux and macOS on amd64/arm64 and needs `curl`, `tar`
-and a SHA-256 tool (`sha256sum`, `shasum` or `openssl`). Windows users can use
-the release zip instead.
-
-Review the script, then run it:
+Install the latest release directly:
 
 ```bash
-curl -fsSL -o install.sh https://raw.githubusercontent.com/divijg19/sage/main/install.sh
-less install.sh
-bash install.sh
+curl -fsSL https://raw.githubusercontent.com/divijg19/sage/main/install.sh | bash
 ```
+*<sub>View [install.sh](install.sh) to inspect.</sub>*
 
-Useful variants:
+Linux and macOS on amd64/arm64 are supported; Windows users can use the release zip. Run `bash install.sh --help` for `--version`, `--bin-dir`, `--alias` and `--uninstall`.
 
-```bash
-# Pin a release and/or choose the install directory
-bash install.sh --version v0.8.5 --bin-dir ~/.local/bin
+Sage is a time-aware personal system for developers who want to preserve context, reasoning, and conceptual understanding over time. It records not just _what_ you did, but **why** you did it.
 
-# Add the optional `chronicle` shortcut (runs `sage tui`);
-# the rc file defaults to your $SHELL, or pass bash/zsh explicitly
-bash install.sh --alias --shell zsh
+## Why Sage?
 
-# Remove the binary and the shortcut block (entries in ~/.sage are kept)
-bash install.sh --uninstall
-```
-
-The installer verifies the release checksum when `checksums.txt` is available,
-installs `sage` into `~/.local/bin` by default, and prints a PATH hint when that
-directory is not on your PATH.
-
----
-
-## Why `Sage`?
-
-Code remembers _changes_.  
-Task managers remember _intent_.  
-Logs remember _events_.
-
-**None remember reasoning.**
+Code remembers _changes_. Task managers remember _intent_. Logs remember _events_. **None remember reasoning.**
 
 After weeks or months, developers inevitably ask:
 
@@ -55,135 +24,89 @@ After weeks or months, developers inevitably ask:
 - _What alternatives were rejected?_
 - _What changed my mind?_
 
-`Sage` exists to answer those questions— **locally, permanently, and without friction**.
+Sage answers those questions locally, permanently, and without friction.
 
----
+Design principles:
 
-## What Is `Sage`?
+- **Local-first** - no cloud, no accounts, no telemetry.
+- **Append-only** - history is immutable.
+- **Time-aware** - past state can be reconstructed.
+- **Derived meaning** - graphs are projections, not truth.
+- **Low-friction** - built for daily use.
+- **Human-centric** - built for reasoning, not metrics.
 
-`Sage` is a **local-first CLI developer cognition engine** that records work as immutable events.
+## What You Can Do
 
-The CLI is the source of truth today. More derived “cognition layers” (graphs, relationships, projections) are planned later, but the event log remains primary.
+- **Capture** records and decisions with `sage add`, through your editor, a template, or `--body`.
+- **Organize** entries with tags and optional project scope.
+- **Review** history with `sage timeline` and full entries with `sage view <id>`.
+- **Time-travel** with `sage state --at <timestamp>` to reconstruct what was known at a point in time.
+- **Browse** everything in Chronicle, the keyboard-first TUI (`sage tui`).
+- **Automate** with `--json`, `--yes`, `--since/--until/--limit`, and `SAGE_DIR`.
+- **Capture commits** automatically with the optional Git `post-commit` hook.
 
-Think:
+Entries live in one local SQLite event log (`~/.sage/sage.db`); projects are an optional scope, not a separate store.
 
-> **Git + journaling + event sourcing + semantic context — for humans.**
-
----
-
-## Core Principles
-
-- **Local-first** — No cloud, no accounts, no telemetry
-- **Append-only** — History is immutable
-- **Time-aware** — Past state can be reconstructed
-- **Derived meaning** — Graphs are projections, not truth
-- **Low-friction** — Designed for daily use
-- **Human-centric** — Built for reasoning, not metrics
-
----
-
-## Testing & CI
-
-Sage is deliberately small; the goal is tight tests around correctness and “no surprises” UX.
-
-- **Unit tests** (fast, pure helpers)
-	- tag parsing/normalization
-	- project scope precedence (`SAGE_PROJECT`, `--project`, `--all`)
-	- timeline/view formatting rules (IDs, timestamps, tag display)
-- **Regression tests** (lock in behaviors that must never change)
-	- “no-op” editor exits don’t write entries
-	- dedupe against latest entry (scoped by project)
-	- hook install/uninstall is idempotent and preserves legacy hooks
-	- the canonical store schema is created transactionally, and older databases are rejected with an actionable error
-	- Chronicle TUI state transitions and rendering snapshots stay stable across breakpoints
-- **Integration tests** (realistic IO)
-	- sqlite open/schema on temp DB
-	- hook script execution in a temp git repo
-	- editor invocation via a fake script on PATH
-	- Chronicle quick-entry and data-loading flows against a temp global store
-
-This repo includes a GitHub Actions workflow that runs on every push/PR:
-
-- `gofumpt` check
-- `go vet ./...`
-- `staticcheck ./...`
-- `golangci-lint run ./...`
-- `go test -shuffle=on ./...`
-- `go test -race ./...`
-- `govulncheck ./...`
-- cross-compilation for linux, darwin and windows
-
-Building from source requires Go 1.27 or newer. See [.github/workflows/ci.yml](.github/workflows/ci.yml).
-
-## Scripting
-
-Every interactive flow has a non-interactive form:
+## Quick Start
 
 ```bash
-sage add --yes --title "Roll out WAL" --tags storage --body "Enabled WAL for concurrent reads."
-sage timeline --json --since 2026-01-01 --limit 20
-sage view 12 --json
-sage doctor --json
-sage version
+# Install (see above), then:
+sage add "Investigate flaky CI on linux"
+sage timeline
+sage view 1
+sage tui
 ```
 
-`SAGE_DIR` overrides the default `~/.sage` data directory.
+Other entry points:
 
----
+```bash
+sage add d "Use SQLite WAL mode" --tags storage
+sage state --at 2026-01-09
+eval "$(sage projects activate myapp)"   # scope commands to a project
+sage hooks install                      # record commits from this repo
+sage doctor                             # check config, database, editor, hooks
+```
 
-## Philosophy & Non-Goals
+Full command and flag reference: [docs/CLI.md](docs/CLI.md).
 
-`Sage` is **not**:
+## Documentation Map
 
-- a task manager
-- a note-taking app
-- a Git replacement
-- a cloud service
+| Document | What it answers |
+|---|---|
+| [docs/CLI.md](docs/CLI.md) | Commands, flags, templates, scripting |
+| [docs/TUI.md](docs/TUI.md) | Chronicle keys, commands and layout |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Event model, storage, scope |
+| [docs/PROJECTS.md](docs/PROJECTS.md) | Optional project scoping |
+| [docs/HOOKS.md](docs/HOOKS.md) | Git hook capture |
+| [docs/CAPABILITIES.md](docs/CAPABILITIES.md) | What Sage does (and will do) |
+| [docs/EXAMPLE_EVENT.md](docs/EXAMPLE_EVENT.md) | Stored event shape |
+| [ROADMAP.md](ROADMAP.md) | Status and direction |
 
-It complements existing tools—it does not replace them.
+## Development
 
-`Sage` treats **developer cognition** as a first-class artifact.
+Requires Go 1.27 or newer.
 
-Code changes, understanding compounds. `Sage` preserves the latter.
+```bash
+go build ./...
+go test ./...
+go test -race ./...
+```
 
-Building developer understanding is compounding on your choices, and `Sage` seeks to preserve this.
+CI runs gofumpt, `go vet`, staticcheck, golangci-lint, shuffled and race tests, govulncheck, and cross-builds for Linux, macOS and Windows. See [.github/workflows/ci.yml](.github/workflows/ci.yml).
 
 ## Known Limits
 
-Sage is usable daily and the sharp edges below are the honest remaining ones.
-
-- **Semantic graph:** derived cognition layers are still planned, not shipped.
-- **Scale:** timeline and Chronicle load the whole log; this is fine for personal logs, not for millions of entries.
-- **Hooks:** execution is best-effort across unusual repo setups (detached HEAD, shared `core.hooksPath`, unusual `PWD`); hooks never block commits.
-- **Search:** Chronicle search is a simple case-insensitive substring match, not fuzzy ranking.
+- **Semantic graph:** derived cognition layers are planned, not shipped.
+- **Scale:** timeline and Chronicle load the whole log; fine for personal logs, not millions of entries.
+- **Hooks:** best-effort across unusual repo setups; hooks never block commits.
+- **Search:** Chronicle search is a case-insensitive substring match, not fuzzy ranking.
 - **Database compatibility:** v0.9 does not migrate older Sage databases; move an old `~/.sage/sage.db` aside to start fresh.
 
 ## Contributing
 
-`Sage` is opinionated by design.
+Sage is opinionated by design. Understand the local-first philosophy, respect immutability, and avoid feature creep. Open an issue before major changes.
 
-Before contributing:
-
-- understand the local-first philosophy
-- respect immutability
-- avoid feature creep
-
-Open an issue before major changes.
-
----
-
-Full documentation has been split into the `docs/` directory. For detailed sections, see:
-
-- [Roadmap](ROADMAP.md)
-- [Architecture Overview](docs/ARCHITECTURE.md)
-- [CLI](docs/CLI.md)
-- [TUI](docs/TUI.md)
-- [Key Capabilities](docs/CAPABILITIES.md)
-- [Example Event](docs/EXAMPLE_EVENT.md)
-- [Projects](docs/PROJECTS.md)
-- [Git Hooks](docs/HOOKS.md)
-
-Read the files in `docs/` for the remaining content previously found in this README.
+Sage is not a task manager, a note-taking app, a Git replacement, or a cloud service - it complements existing tools rather than replacing them.
 
 ---
 
