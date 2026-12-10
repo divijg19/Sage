@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package cli
 
 import (
@@ -10,14 +12,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
 func TestInstallScript_InstallsFromStdin(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("installer only targets unix platforms")
-	}
-
 	repoRoot := repoRootFromPackage(t)
 	releaseRoot := t.TempDir()
 	version := "v0.0.1"
@@ -28,7 +27,7 @@ func TestInstallScript_InstallsFromStdin(t *testing.T) {
 
 	assetName := installerAssetName(version)
 	archivePath := filepath.Join(assetDir, assetName)
-	if err := writeTestTarball(archivePath); err != nil {
+	if err := writeTestTarball(archivePath, version); err != nil {
 		t.Fatalf("writeTestTarball: %v", err)
 	}
 	writeChecksums(t, assetDir, assetName, fileSHA256(t, archivePath))
@@ -39,33 +38,48 @@ func TestInstallScript_InstallsFromStdin(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name  string
-		shell string
-		args  []string
-		alias bool
+		name, shell, userShell, status string
+		args                           []string
+		alias                          bool
 	}{
-		{name: "sh default", shell: "sh", alias: true},
-		{name: "bash default", shell: "bash", alias: true},
-		{name: "sh opt out", shell: "sh", args: []string{"-s", "--", "--no-alias"}},
+		{name: "sh default", shell: "sh", userShell: "/bin/bash", alias: true, status: "shell function configured in"},
+		{name: "bash default", shell: "bash", userShell: "/bin/bash", alias: true, status: "shell function configured in"},
+		{name: "sh opt out", shell: "sh", userShell: "/bin/bash", args: []string{"-s", "--", "--no-alias"}, status: "skipped (--no-alias; shell configuration unchanged)"},
+		{name: "unsupported shell", shell: "sh", userShell: "/bin/tcsh", status: "skipped (no supported shell config path"},
+		{name: "explicit shell", shell: "sh", userShell: "/bin/fish", args: []string{"-s", "--", "--alias", "--shell", "bash"}, alias: true, status: "shell function configured in"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			rcFile := filepath.Join(home, ".bashrc")
 			cmd := exec.Command(tc.shell, tc.args...)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			cmd.Stdin = strings.NewReader(string(script))
 			cmd.Env = append(os.Environ(),
 				"HOME="+home,
-				"SHELL=/bin/bash",
+				"SHELL="+tc.userShell,
 				"SAGE_INSTALL_LATEST_TAG="+version,
 				"SAGE_INSTALL_BASE_URL=file://"+filepath.Join(releaseRoot, "releases", "download"),
-				"SAGE_INSTALL_RC_FILE="+rcFile,
+				"SAGE_INSTALL_RC_FILE=",
 			)
-			if out, err := cmd.CombinedOutput(); err != nil {
+			out, err := cmd.CombinedOutput()
+			if err != nil {
 				t.Fatalf("install.sh failed: %v\n%s", err, out)
 			}
 
-			if _, err := os.Stat(filepath.Join(home, ".local", "bin", "sage")); err != nil {
+			binary := filepath.Join(home, ".local", "bin", "sage")
+			if _, err := os.Stat(binary); err != nil {
 				t.Fatalf("expected sage binary: %v", err)
+			}
+			for _, line := range []string{
+				"Installed: " + binary,
+				"Verified SHA-256: " + assetName,
+				"Version: sage " + version,
+				"Chronicle: " + tc.status,
+				"'" + binary + "' tui",
+			} {
+				if !strings.Contains(string(out), line) {
+					t.Errorf("installer output is missing %q:\n%s", line, out)
+				}
 			}
 
 			rcContents, err := os.ReadFile(rcFile)
@@ -73,18 +87,17 @@ func TestInstallScript_InstallsFromStdin(t *testing.T) {
 				if err != nil || !strings.Contains(string(rcContents), "function chronicle") {
 					t.Fatalf("expected Chronicle function, got %q (%v)", rcContents, err)
 				}
+				if !strings.Contains(string(out), "source '"+rcFile+"'") {
+					t.Errorf("expected a command to load %s:\n%s", rcFile, out)
+				}
 			} else if !os.IsNotExist(err) {
-				t.Fatalf("expected --no-alias to leave the rc file absent, got %q (%v)", rcContents, err)
+				t.Fatalf("expected rc file to remain absent, got %q (%v)", rcContents, err)
 			}
 		})
 	}
 }
 
 func TestInstallScript_ChronicleAliasIsIdempotent(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("installer only targets unix platforms")
-	}
-
 	repoRoot := repoRootFromPackage(t)
 	releaseRoot := t.TempDir()
 	version := "v0.0.2"
@@ -94,7 +107,7 @@ func TestInstallScript_ChronicleAliasIsIdempotent(t *testing.T) {
 	}
 
 	assetName := installerAssetName(version)
-	if err := writeTestTarball(filepath.Join(assetDir, assetName)); err != nil {
+	if err := writeTestTarball(filepath.Join(assetDir, assetName), version); err != nil {
 		t.Fatalf("writeTestTarball: %v", err)
 	}
 
@@ -143,10 +156,6 @@ func TestInstallScript_ChronicleAliasIsIdempotent(t *testing.T) {
 }
 
 func TestInstallScript_LegacyChronicleAliasFlagRejected(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("installer only targets unix platforms")
-	}
-
 	repoRoot := repoRootFromPackage(t)
 	releaseRoot := t.TempDir()
 	version := "v0.0.3"
@@ -156,7 +165,7 @@ func TestInstallScript_LegacyChronicleAliasFlagRejected(t *testing.T) {
 	}
 
 	assetName := installerAssetName(version)
-	if err := writeTestTarball(filepath.Join(assetDir, assetName)); err != nil {
+	if err := writeTestTarball(filepath.Join(assetDir, assetName), version); err != nil {
 		t.Fatalf("writeTestTarball: %v", err)
 	}
 
@@ -199,10 +208,6 @@ func TestInstallScript_RequiresFlagValues(t *testing.T) {
 }
 
 func TestInstallScript_Uninstall(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("installer only targets unix platforms")
-	}
-
 	repoRoot := repoRootFromPackage(t)
 	home := t.TempDir()
 	binDir := filepath.Join(home, ".local", "bin")
@@ -243,7 +248,7 @@ func TestInstallScript_Uninstall(t *testing.T) {
 	}
 
 	out := run()
-	if !strings.Contains(out, "Removed Chronicle alias") {
+	if !strings.Contains(out, "Removed the managed chronicle function") {
 		t.Fatalf("expected alias removal report, got:\n%s", out)
 	}
 	if _, err := os.Stat(filepath.Join(binDir, "sage")); !os.IsNotExist(err) {
@@ -269,10 +274,6 @@ func TestInstallScript_Uninstall(t *testing.T) {
 }
 
 func TestInstallScript_AliasUsesDetectedShell(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("installer only targets unix platforms")
-	}
-
 	repoRoot := repoRootFromPackage(t)
 	releaseRoot := t.TempDir()
 	version := "v0.0.6"
@@ -280,7 +281,7 @@ func TestInstallScript_AliasUsesDetectedShell(t *testing.T) {
 	if err := os.MkdirAll(assetDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	if err := writeTestTarball(filepath.Join(assetDir, installerAssetName(version))); err != nil {
+	if err := writeTestTarball(filepath.Join(assetDir, installerAssetName(version)), version); err != nil {
 		t.Fatalf("writeTestTarball: %v", err)
 	}
 
@@ -289,7 +290,7 @@ func TestInstallScript_AliasUsesDetectedShell(t *testing.T) {
 
 	cmd := exec.Command("bash", filepath.Join(repoRoot, "install.sh"),
 		"--version", version,
-		"--bin-dir", binDir,
+		"--bin-dir", binDir, "--alias",
 	)
 	cmd.Env = append(os.Environ(),
 		"HOME="+home,
@@ -314,11 +315,76 @@ func TestInstallScript_AliasUsesDetectedShell(t *testing.T) {
 	}
 }
 
-func TestInstallScript_NormalizesVersionWithoutV(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("installer only targets unix platforms")
+func TestInstallScript_FishChronicle(t *testing.T) {
+	fish, err := exec.LookPath("fish")
+	if err != nil {
+		t.Skip("fish is not installed")
 	}
 
+	home := t.TempDir()
+	configHome := filepath.Join(home, `Fish's \config`)
+	rcFile := filepath.Join(configHome, "fish", "config.fish")
+	binDir := filepath.Join(home, `Sage's \bin`)
+	if err := os.MkdirAll(filepath.Dir(rcFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const existingConfig = "set -gx KEEP 1\n"
+	if err := os.WriteFile(rcFile, []byte(existingConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	version := "v0.0.8"
+	releaseRoot := t.TempDir()
+	assetDir := filepath.Join(releaseRoot, version)
+	if err := os.MkdirAll(assetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	assetName := installerAssetName(version)
+	archivePath := filepath.Join(assetDir, assetName)
+	if err := writeTestTarball(archivePath, version); err != nil {
+		t.Fatal(err)
+	}
+	writeChecksums(t, assetDir, assetName, fileSHA256(t, archivePath))
+
+	env := append(os.Environ(),
+		"HOME="+home,
+		"SHELL="+fish,
+		"XDG_CONFIG_HOME="+configHome,
+		"SAGE_INSTALL_BASE_URL=file://"+releaseRoot,
+		"SAGE_INSTALL_RC_FILE=",
+	)
+	script := filepath.Join(repoRootFromPackage(t), "install.sh")
+	install := exec.Command("sh", script, "--version", version, "--bin-dir", binDir)
+	install.Env = env
+	install.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	out, err := install.CombinedOutput()
+	if err != nil {
+		t.Fatalf("install.sh failed: %v\n%s", err, out)
+	}
+
+	_, sourceCommand, ok := strings.Cut(string(out), "\n  source ")
+	sourcePath, _, _ := strings.Cut(sourceCommand, "\n")
+	if !ok || !strings.Contains(string(out), "shell function configured in "+rcFile) ||
+		!strings.Contains(string(out), "set -gx PATH ") {
+		t.Fatalf("expected Fish setup instructions for %s, got:\n%s", rcFile, out)
+	}
+	launch := exec.Command(fish, "--no-config", "-c", "source "+sourcePath+"\nchronicle --example 'two words'")
+	launch.Env = env
+	if out, err := launch.CombinedOutput(); err != nil || string(out) != "tui\n--example\ntwo words\n" {
+		t.Fatalf("expected Fish function to forward arguments to sage tui, got %q (%v)", out, err)
+	}
+
+	uninstall := exec.Command("sh", script, "--uninstall", "--bin-dir", binDir)
+	uninstall.Env = env
+	if out, err := uninstall.CombinedOutput(); err != nil {
+		t.Fatalf("uninstall failed: %v\n%s", err, out)
+	}
+	if rc, err := os.ReadFile(rcFile); err != nil || strings.TrimSpace(string(rc)) != strings.TrimSpace(existingConfig) {
+		t.Fatalf("expected only the original Fish config after uninstall, got %q (%v)", rc, err)
+	}
+}
+
+func TestInstallScript_NormalizesVersionWithoutV(t *testing.T) {
 	repoRoot := repoRootFromPackage(t)
 	releaseRoot := t.TempDir()
 	version := "v0.0.7"
@@ -326,7 +392,7 @@ func TestInstallScript_NormalizesVersionWithoutV(t *testing.T) {
 	if err := os.MkdirAll(assetDir, 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
-	if err := writeTestTarball(filepath.Join(assetDir, installerAssetName(version))); err != nil {
+	if err := writeTestTarball(filepath.Join(assetDir, installerAssetName(version)), version); err != nil {
 		t.Fatalf("writeTestTarball: %v", err)
 	}
 
@@ -335,7 +401,7 @@ func TestInstallScript_NormalizesVersionWithoutV(t *testing.T) {
 
 	cmd := exec.Command("bash", filepath.Join(repoRoot, "install.sh"),
 		"--version", "0.0.7",
-		"--bin-dir", binDir,
+		"--bin-dir", binDir, "--no-alias",
 	)
 	cmd.Env = append(os.Environ(),
 		"HOME="+home,
@@ -396,10 +462,6 @@ func fileSHA256(t *testing.T, path string) string {
 }
 
 func TestInstallScript_RejectsChecksumMismatch(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("installer only targets unix platforms")
-	}
-
 	repoRoot := repoRootFromPackage(t)
 	releaseRoot := t.TempDir()
 	version := "v0.0.4"
@@ -409,7 +471,7 @@ func TestInstallScript_RejectsChecksumMismatch(t *testing.T) {
 	}
 
 	assetName := installerAssetName(version)
-	if err := writeTestTarball(filepath.Join(assetDir, assetName)); err != nil {
+	if err := writeTestTarball(filepath.Join(assetDir, assetName), version); err != nil {
 		t.Fatalf("writeTestTarball: %v", err)
 	}
 	writeChecksums(t, assetDir, assetName, strings.Repeat("0", 64))
@@ -417,7 +479,7 @@ func TestInstallScript_RejectsChecksumMismatch(t *testing.T) {
 	home := t.TempDir()
 	binDir := filepath.Join(home, ".local", "bin")
 
-	cmd := exec.Command("bash", filepath.Join(repoRoot, "install.sh"), "--version", version, "--bin-dir", binDir)
+	cmd := exec.Command("bash", filepath.Join(repoRoot, "install.sh"), "--version", version, "--bin-dir", binDir, "--no-alias")
 	cmd.Env = append(os.Environ(),
 		"HOME="+home,
 		"SAGE_INSTALL_BASE_URL=file://"+filepath.Join(releaseRoot, "releases", "download"),
@@ -434,7 +496,7 @@ func TestInstallScript_RejectsChecksumMismatch(t *testing.T) {
 	}
 }
 
-func writeTestTarball(path string) error {
+func writeTestTarball(path, version string) error {
 	file, err := os.Create(path)
 	if err != nil {
 		return err
@@ -443,7 +505,7 @@ func writeTestTarball(path string) error {
 	gz := gzip.NewWriter(file)
 	tw := tar.NewWriter(gz)
 
-	body := []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+	body := []byte("#!/bin/sh\nif [ \"$1\" = version ]; then\n  echo 'sage " + version + "'\n  exit 0\nfi\nprintf '%s\\n' \"$@\"\n")
 	hdr := &tar.Header{
 		Name: "sage",
 		Mode: 0o755,

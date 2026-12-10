@@ -9,9 +9,11 @@ curl -fsSL https://raw.githubusercontent.com/divijg19/sage/main/install.sh | sh
 ```
 *<sub>View [install.sh](install.sh) to inspect.</sub>*
 
-Linux and macOS on amd64/arm64 are supported; Windows users can use the release zip. For Bash and Zsh, the installer sets up `chronicle` to launch `sage tui`. Open a new shell or source the shell config file printed by the installer to use it.
+The installer places `sage` in `~/.local/bin` by default and reports the installed path, checksum status, and any shell config changes. It supports Linux and macOS on amd64/arm64; Windows amd64 users can use the release zip.
 
-Run `sh install.sh --help` for installer options. Add `--no-alias` to leave shell config alone, or pass it to the piped installer with `| sh -s -- --no-alias`. Use `--uninstall` to remove the binary and managed shell function.
+For Bash, Zsh, and Fish, the installer asks whether to configure `chronicle` as a shortcut for `sage tui`. The default is yes, including in unattended installs. If enabled, run the printed `source` command to use `chronicle` in your current shell. Fish uses `~/.config/fish/config.fish` by default and honors `XDG_CONFIG_HOME`.
+
+Use `| sh -s -- --alias` or `| sh -s -- --no-alias` to make the choice explicitly. `--no-alias` leaves any existing shell configuration intact. The installer uses `$SHELL`; pass `--shell fish` to target Fish when it isn't your login shell. Run `sh install.sh --help` for all options, including `--uninstall` to remove the binary and managed shell function.
 
 Sage is a time-aware personal system for developers who want to preserve context, reasoning, and conceptual understanding over time. It records not just _what_ you did, but **why** you did it.
 
