@@ -13,7 +13,7 @@ func TestFilterChronicleEvents_QueryAndFilters(t *testing.T) {
 	events := []event.Event{
 		{
 			Seq:       1,
-			Timestamp: time.Date(2026, 4, 20, 9, 0, 0, 0, time.UTC),
+			Timestamp: time.Date(2026, 4, 20, 9, 0, 0, 0, time.Local),
 			Project:   "alpha",
 			Kind:      event.RecordKind,
 			Title:     "Investigate auth cache",
@@ -22,7 +22,7 @@ func TestFilterChronicleEvents_QueryAndFilters(t *testing.T) {
 		},
 		{
 			Seq:       2,
-			Timestamp: time.Date(2026, 4, 21, 9, 0, 0, 0, time.UTC),
+			Timestamp: time.Date(2026, 4, 21, 9, 0, 0, 0, time.Local),
 			Project:   "beta",
 			Kind:      event.DecisionKind,
 			Title:     "Choose sqlite wal",
@@ -54,7 +54,7 @@ func TestBuildChronicleRows_CollapsesDaysAndExpandsEntries(t *testing.T) {
 	events := []event.Event{
 		{
 			Seq:       1,
-			Timestamp: time.Date(2026, 4, 20, 9, 0, 0, 0, time.UTC),
+			Timestamp: time.Date(2026, 4, 20, 9, 0, 0, 0, time.Local),
 			Project:   "alpha",
 			Kind:      event.RecordKind,
 			Title:     "one",
@@ -62,7 +62,7 @@ func TestBuildChronicleRows_CollapsesDaysAndExpandsEntries(t *testing.T) {
 		},
 		{
 			Seq:       2,
-			Timestamp: time.Date(2026, 4, 20, 10, 0, 0, 0, time.UTC),
+			Timestamp: time.Date(2026, 4, 20, 10, 0, 0, 0, time.Local),
 			Project:   "alpha",
 			Kind:      event.DecisionKind,
 			Title:     "two",
@@ -70,7 +70,7 @@ func TestBuildChronicleRows_CollapsesDaysAndExpandsEntries(t *testing.T) {
 		},
 		{
 			Seq:       3,
-			Timestamp: time.Date(2026, 4, 21, 11, 0, 0, 0, time.UTC),
+			Timestamp: time.Date(2026, 4, 21, 11, 0, 0, 0, time.Local),
 			Project:   "beta",
 			Kind:      event.RecordKind,
 			Title:     "three",
@@ -95,6 +95,32 @@ func TestBuildChronicleRows_CollapsesDaysAndExpandsEntries(t *testing.T) {
 	}
 	if rows[2].Kind != chronicleRowEntry || !rows[2].EntryOpen || rows[2].Event.Seq != 3 {
 		t.Fatalf("expected expanded third entry row, got %+v", rows[2])
+	}
+}
+
+func TestBuildChronicleRows_BackdatedEventsDoNotDuplicateDays(t *testing.T) {
+	events := []event.Event{
+		{Seq: 1, Timestamp: time.Date(2026, 4, 20, 10, 0, 0, 0, time.Local), Title: "one"},
+		{Seq: 3, Timestamp: time.Date(2026, 4, 21, 9, 0, 0, 0, time.Local), Title: "three"},
+		{Seq: 2, Timestamp: time.Date(2026, 4, 20, 12, 0, 0, 0, time.Local), Title: "two"},
+	}
+
+	rows := buildChronicleRows(events, nil, nil)
+
+	dayRows := 0
+	for _, row := range rows {
+		if row.Kind == chronicleRowDay {
+			dayRows++
+		}
+	}
+	if dayRows != 2 {
+		t.Fatalf("expected one header per day, got %d headers (%d rows)", dayRows, len(rows))
+	}
+	if rows[0].Kind != chronicleRowDay || rows[0].DayCount != 2 {
+		t.Fatalf("expected first day to count both entries, got %+v", rows[0])
+	}
+	if rows[2].Event.Title != "two" || rows[3].Kind != chronicleRowDay {
+		t.Fatalf("expected backdated entry inside its day, got %+v", rows)
 	}
 }
 

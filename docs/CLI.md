@@ -10,8 +10,16 @@ Save and close to return to the CLI, then confirm to append the entry.
 
 Notes:
 
-- If you don’t explicitly choose record/decision, Sage will ask.
+- If you don’t explicitly choose record/decision, Sage will ask (in a terminal).
 - Exit the editor without saving to cancel.
+
+Non-interactive use (pipes, CI) never waits for a prompt: pass the title as an argument (or `--title`), use `--decision` to choose the kind, `--template <name|id>` instead of `--choose-template`, and `--yes` to confirm the save.
+
+To skip the editor entirely, pass the body:
+
+```bash
+sage add --yes --title "Roll out WAL" --tags storage --body "Enabled WAL for concurrent reads."
+```
 
 Sage also protects you from accidental noise:
 
@@ -91,6 +99,9 @@ sage timeline --tags auth
 sage timeline --tags auth,backend
 sage timeline --all
 sage timeline --project myapp
+sage timeline --since 2026-01-01 --until 2026-02-01
+sage timeline --limit 20          # 20 most recent entries
+sage timeline --json             # machine-readable output
 ```
 
 Timeline output includes a **numeric entry ID** (the first bracket). Use it with:
@@ -105,7 +116,7 @@ sage view 42
 sage view 42
 ```
 
-This prints the full entry (timestamp, kind, title, tags, content).
+This prints the full entry (timestamp, kind, title, tags, content). Use `--json` for a machine-readable object.
 
 If the entry belongs to a project, `sage view` prints `Project: <name>`.
 
@@ -134,6 +145,31 @@ sage tag "auth"
 ```bash
 sage state --at 2026-01-09
 sage state --at 2026-01-09T21:30
+sage state --at "2026-01-09 21:30"
+sage state --at 2026-01-09T23:59:59+05:30
 sage state --at 2026-01-09 --project myapp
 sage state --at 2026-01-09 --all
 ```
+
+A date-only `--at` means **the end of that day** (the state after everything that happened on it). Datetimes mean that exact instant.
+
+### Health check
+
+```bash
+sage doctor
+sage doctor --repo ~/src/myapp
+sage doctor --json
+```
+
+`doctor` inspects the Sage directory, config, database (integrity, schema version, journal mode), templates, editor resolution, and Git hook status. It never migrates or changes entries, and exits non-zero if a check fails.
+
+### Version and data location
+
+```bash
+sage version
+sage --version
+SAGE_DIR=/tmp/sage sage timeline
+```
+
+Data lives in `~/.sage` unless `SAGE_DIR` is set. The directory is created with
+`0700` permissions and the database/config files with `0600`.

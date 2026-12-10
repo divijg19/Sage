@@ -114,6 +114,44 @@ func TestInstallHook_ForceOverwritesWithoutBackup(t *testing.T) {
 	}
 }
 
+func TestInstallHook_BackupCollisionDoesNotOverwrite(t *testing.T) {
+	hooksDir := filepath.Join(t.TempDir(), "hooks")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	base := filepath.Join(hooksDir, "post-commit.sage.legacy")
+	if err := os.WriteFile(base, []byte("first backup"), 0o755); err != nil {
+		t.Fatalf("write existing backup: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(hooksDir, "post-commit"), []byte("#!/bin/sh\necho legacy\n"), 0o755); err != nil {
+		t.Fatalf("write legacy hook: %v", err)
+	}
+
+	res, err := InstallHook(hooksDir, "post-commit", HookInstallOptions{})
+	if err != nil {
+		t.Fatalf("InstallHook: %v", err)
+	}
+	if res.BackupPath == base {
+		t.Fatalf("expected a collision-free backup path, got %q", res.BackupPath)
+	}
+
+	kept, err := os.ReadFile(base)
+	if err != nil {
+		t.Fatalf("read old backup: %v", err)
+	}
+	if string(kept) != "first backup" {
+		t.Fatalf("existing backup was overwritten: %q", kept)
+	}
+	moved, err := os.ReadFile(res.BackupPath)
+	if err != nil {
+		t.Fatalf("read new backup: %v", err)
+	}
+	if !strings.Contains(string(moved), "legacy") {
+		t.Fatalf("unexpected new backup content: %q", moved)
+	}
+}
+
 func TestUninstallHook_RefusesWhenNotManaged(t *testing.T) {
 	dir := t.TempDir()
 	hooksDir := filepath.Join(dir, "hooks")

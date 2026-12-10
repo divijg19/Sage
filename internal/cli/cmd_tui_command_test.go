@@ -3,7 +3,7 @@ package cli
 import (
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 type stubChronicleProgram struct {
@@ -15,41 +15,11 @@ func (p stubChronicleProgram) Run() (tea.Model, error) {
 	return p.model, p.err
 }
 
-func TestChronicleOptionsFromFlags_NormalizesQueryAndTags(t *testing.T) {
-	tuiAll = false
-	tuiProject = "alpha"
-	tuiTags = []string{"Auth, backend", "backend"}
-	tuiQuery = "  cache drift  "
-	t.Setenv("SAGE_PROJECT", "")
+func runTUICommand(t *testing.T, args ...string) chronicleModel {
+	t.Helper()
 
-	opts := chronicleOptionsFromFlags()
-	if opts.Project != "alpha" {
-		t.Fatalf("expected project alpha, got %q", opts.Project)
-	}
-	if opts.Query != "cache drift" {
-		t.Fatalf("expected trimmed query, got %q", opts.Query)
-	}
-	if len(opts.Tags) != 2 || opts.Tags[0] != "auth" || opts.Tags[1] != "backend" {
-		t.Fatalf("unexpected normalized tags: %#v", opts.Tags)
-	}
-}
-
-func TestChronicleOptionsFromFlags_AllOverridesProjectAndEnv(t *testing.T) {
-	tuiAll = true
-	tuiProject = "explicit"
-	tuiTags = nil
-	tuiQuery = ""
-	t.Setenv("SAGE_PROJECT", "envproj")
-
-	opts := chronicleOptionsFromFlags()
-	if opts.Project != "" {
-		t.Fatalf("expected all scope to clear project, got %q", opts.Project)
-	}
-}
-
-func TestTUIRunE_SeedsModelFromFlags(t *testing.T) {
 	oldFactory := newChronicleProgram
-	defer func() { newChronicleProgram = oldFactory }()
+	t.Cleanup(func() { newChronicleProgram = oldFactory })
 
 	var captured chronicleModel
 	newChronicleProgram = func(model tea.Model) chronicleProgram {
@@ -57,23 +27,46 @@ func TestTUIRunE_SeedsModelFromFlags(t *testing.T) {
 		return stubChronicleProgram{model: model}
 	}
 
-	tuiAll = false
-	tuiProject = "beta"
-	tuiTags = []string{"Ops, Infra"}
-	tuiQuery = "  rollout plan  "
+	cmd := newTUICmd()
+	cmd.SetArgs(args)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("tui command: %v", err)
+	}
+	return captured
+}
+
+func TestTUICmd_SeedsModelFromFlags(t *testing.T) {
 	t.Setenv("SAGE_PROJECT", "")
 
-	if err := tuiCmd.RunE(tuiCmd, nil); err != nil {
-		t.Fatalf("RunE: %v", err)
-	}
+	m := runTUICommand(t, "--project", "beta", "--tags", "Ops, Infra", "--query", "  rollout plan  ")
 
-	if captured.selectedProject != "beta" {
-		t.Fatalf("expected selected project beta, got %q", captured.selectedProject)
+	if m.selectedProject != "beta" {
+		t.Fatalf("expected selected project beta, got %q", m.selectedProject)
 	}
-	if captured.query != "rollout plan" {
-		t.Fatalf("expected trimmed query, got %q", captured.query)
+	if m.query != "rollout plan" {
+		t.Fatalf("expected trimmed query, got %q", m.query)
 	}
-	if !captured.tagFilter["ops"] || !captured.tagFilter["infra"] {
-		t.Fatalf("expected normalized tags in initial filter: %#v", captured.tagFilter)
+	if !m.tagFilter["ops"] || !m.tagFilter["infra"] {
+		t.Fatalf("expected normalized tags in initial filter: %#v", m.tagFilter)
+	}
+}
+
+func TestTUICmd_AllOverridesProjectAndEnv(t *testing.T) {
+	t.Setenv("SAGE_PROJECT", "envproj")
+
+	m := runTUICommand(t, "--all", "--project", "explicit")
+
+	if m.selectedProject != "" {
+		t.Fatalf("expected all scope to clear project, got %q", m.selectedProject)
+	}
+}
+
+func TestTUICmd_EnvProjectScopesByDefault(t *testing.T) {
+	t.Setenv("SAGE_PROJECT", "Env Proj")
+
+	m := runTUICommand(t)
+
+	if m.selectedProject != "env-proj" {
+		t.Fatalf("expected normalized env project, got %q", m.selectedProject)
 	}
 }

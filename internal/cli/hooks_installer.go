@@ -5,9 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
-	"time"
 )
 
 type HookInstallOptions struct {
@@ -130,7 +128,7 @@ func UninstallHook(hooksDir, hookName string, opts HookInstallOptions) (string, 
 	if strings.TrimSpace(legacy) != "" {
 		if _, err := os.Stat(legacy); err == nil {
 			if !opts.DryRun {
-				if err := os.Rename(legacy, inspected.HookPath); err != nil {
+				if err := replaceFile(legacy, inspected.HookPath); err != nil {
 					return "", err
 				}
 			}
@@ -147,12 +145,7 @@ func UninstallHook(hooksDir, hookName string, opts HookInstallOptions) (string, 
 }
 
 func backupHookFile(hookPath, hookName string, dryRun bool) (string, error) {
-	dir := filepath.Dir(hookPath)
-	base := hookName + ".sage.legacy"
-	candidate := filepath.Join(dir, base)
-	if _, err := os.Stat(candidate); err == nil {
-		candidate = filepath.Join(dir, base+"."+strconv.FormatInt(time.Now().Unix(), 10))
-	}
+	candidate := uniquePath(filepath.Join(filepath.Dir(hookPath), hookName+".sage.legacy"))
 
 	if !dryRun {
 		if err := os.Rename(hookPath, candidate); err != nil {

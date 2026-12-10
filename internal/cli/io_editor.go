@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/divijg19/sage/internal/entryflow"
@@ -13,6 +14,7 @@ import (
 type editorLaunch struct {
 	cmd      *exec.Cmd
 	tempPath string
+	kept     bool
 }
 
 func prepareEditorLaunch(template string) (*editorLaunch, error) {
@@ -24,7 +26,7 @@ func prepareEditorLaunch(template string) (*editorLaunch, error) {
 		editor = "vi"
 	}
 
-	argv := strings.Fields(editor)
+	argv := splitCommandLine(editor)
 	if len(argv) == 0 {
 		argv = []string{"vi"}
 	}
@@ -76,21 +78,53 @@ func (l *editorLaunch) result() (string, error) {
 }
 
 func (l *editorLaunch) cleanup() {
-	if l == nil {
+	if l == nil || l.kept {
 		return
 	}
 	_ = os.Remove(l.tempPath)
 }
 
-// openEditor opens the user's editor with a template
-// and returns the resulting content verbatim.
-// If the editor is aborted (Ctrl+C), it returns an empty string and nil error.
-func openEditor(template string) (string, error) {
+func (l *editorLaunch) keep() {
+	if l != nil {
+		l.kept = true
+	}
+}
+
+// editorDraft is the edited buffer plus the temp file backing it. The file is
+// removed by Cleanup unless Keep was called (for example when saving failed).
+type editorDraft struct {
+	Content string
+	launch  *editorLaunch
+}
+
+func (d *editorDraft) Path() string {
+	if d == nil || d.launch == nil {
+		return ""
+	}
+	return d.launch.tempPath
+}
+
+func (d *editorDraft) Keep() {
+	if d != nil {
+		d.launch.keep()
+	}
+}
+
+func (d *editorDraft) Cleanup() {
+	if d != nil {
+		d.launch.cleanup()
+	}
+}
+
+// openEditor opens the user's editor with a template and returns the resulting
+// content verbatim. If the editor is aborted (Ctrl+C), it returns an empty
+// draft and nil error.
+func openEditor(template string) (*editorDraft, error) {
 	launch, err := prepareEditorLaunch(template)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer launch.cleanup()
+	draft := &editorDraft{launch: launch}
 
 	cmd := launch.command()
 	cmd.Stdin = os.Stdin
@@ -98,17 +132,24 @@ func openEditor(template string) (string, error) {
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {
+		draft.Cleanup()
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			return "", nil
+			return &editorDraft{}, nil
 		}
 		if errors.Is(err, exec.ErrNotFound) {
-			return "", fmt.Errorf("editor not found: %s", cmd.Path)
+			return nil, fmt.Errorf("editor not found: %s", cmd.Path)
 		}
-		return "", err
+		return nil, err
 	}
 
-	return launch.result()
+	content, err := launch.result()
+	if err != nil {
+		draft.Cleanup()
+		return nil, err
+	}
+	draft.Content = content
+	return draft, nil
 }
 
 func resolveEditorCommand() (string, error) {
@@ -149,9 +190,17 @@ func hasAnyFlag(args []string, flags ...string) bool {
 	return false
 }
 
+// editorBaseName normalizes an editor executable path for capability checks.
+func editorBaseName(bin string) string {
+	base := filepath.Base(strings.TrimSpace(bin))
+	base = strings.TrimSuffix(base, ".exe")
+	base = strings.TrimSuffix(base, ".cmd")
+	return base
+}
+
 func ensureEditorWaitArgs(bin string, extraArgs []string) []string {
 	// Some GUI editors return immediately unless told to wait.
-	switch bin {
+	switch editorBaseName(bin) {
 	case "code", "code-insiders", "codium", "zed", "subl", "gedit", "gnome-text-editor":
 		if !hasWaitFlag(extraArgs) {
 			return append(extraArgs, "--wait")

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -17,11 +18,10 @@ const (
 )
 
 type chronicleFilters struct {
-	Query           string
-	Project         string
-	EnabledKinds    map[event.EntryKind]bool
-	EnabledTags     map[string]bool
-	InitialAllScope bool
+	Query        string
+	Project      string
+	EnabledKinds map[event.EntryKind]bool
+	EnabledTags  map[string]bool
 }
 
 type chronicleRow struct {
@@ -33,15 +33,23 @@ type chronicleRow struct {
 	Event       event.Event
 	EntryOpen   bool
 	PreviewBody string
+	TagLine     string
 }
 
 func filterChronicleEvents(events []event.Event, filters chronicleFilters) []event.Event {
 	out := make([]event.Event, 0, len(events))
 	query := strings.ToLower(strings.TrimSpace(filters.Query))
 
+	wantProject := normalizeProjectName(filters.Project)
 	for _, e := range events {
-		if strings.TrimSpace(filters.Project) != "" && e.Project != filters.Project {
-			continue
+		if wantProject != "" {
+			project := normalizeProjectName(e.Project)
+			if project == "" {
+				project = defaultProjectName
+			}
+			if project != wantProject {
+				continue
+			}
 		}
 
 		if len(filters.EnabledKinds) > 0 && !filters.EnabledKinds[e.Kind] {
@@ -83,13 +91,18 @@ func chronicleMatchesQuery(e event.Event, query string) bool {
 }
 
 func buildChronicleRows(events []event.Event, collapsedDays map[string]bool, expandedEntries map[int64]bool) []chronicleRow {
+	if !slices.IsSortedFunc(events, event.CompareChronologically) {
+		events = event.SortChronologically(events)
+	}
+
 	var rows []chronicleRow
 	currentDay := ""
 	dayCount := 0
 	dayStart := 0
 
 	for _, e := range events {
-		dayKey := e.Timestamp.Format("2006-01-02")
+		ts := e.Timestamp.Local()
+		dayKey := ts.Format("2006-01-02")
 		if dayKey != currentDay {
 			if currentDay != "" {
 				rows[dayStart].DayCount = dayCount
@@ -100,7 +113,7 @@ func buildChronicleRows(events []event.Event, collapsedDays map[string]bool, exp
 			rows = append(rows, chronicleRow{
 				Kind:     chronicleRowDay,
 				DayKey:   dayKey,
-				DayLabel: e.Timestamp.Format("Mon, Jan 02 2006"),
+				DayLabel: ts.Format("Mon, Jan 02 2006"),
 				DayOpen:  !collapsedDays[dayKey],
 			})
 		}
@@ -116,6 +129,7 @@ func buildChronicleRows(events []event.Event, collapsedDays map[string]bool, exp
 			Event:       e,
 			EntryOpen:   expandedEntries[e.Seq],
 			PreviewBody: chronicleInlinePreview(e.Content),
+			TagLine:     chronicleTagLine(e.Tags),
 		})
 	}
 
@@ -124,6 +138,19 @@ func buildChronicleRows(events []event.Event, collapsedDays map[string]bool, exp
 	}
 
 	return rows
+}
+
+// chronicleTagLine renders sorted "#tag" tokens once per row.
+func chronicleTagLine(tags []string) string {
+	if len(tags) == 0 {
+		return ""
+	}
+	sorted := append([]string(nil), tags...)
+	sort.Strings(sorted)
+	for i := range sorted {
+		sorted[i] = "#" + sorted[i]
+	}
+	return strings.Join(sorted, " ")
 }
 
 func chronicleInlinePreview(body string) string {
@@ -204,11 +231,7 @@ func chroniclePreviewTitle(e *event.Event) string {
 	if e == nil {
 		return "No entry selected"
 	}
-	title := strings.TrimSpace(e.Title)
-	if title == "" {
-		return "(untitled)"
-	}
-	return title
+	return displayTitle(e.Title)
 }
 
 func chronicleBodyExcerpt(body string, maxLines int) string {

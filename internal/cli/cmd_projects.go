@@ -15,104 +15,129 @@ const (
 	shellFish shellKind = "fish"
 )
 
-var projectsShell string
-var projectsRepo string
-
-var projectsCmd = &cobra.Command{
-	Use:   "projects",
-	Short: "Manage project scope (optional)",
-	Long: "Sage stores all entries in one global database (~/.sage/sage.db).\n\n" +
-		"Projects are an optional scope: when activated in your shell, `add`, `timeline`,\n" +
-		"`state`, and `tag` default to that project. `view <id>` always stays global.\n\n" +
-		"Activation prints shell code you should eval (like a Python venv).",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return runProjectsList()
-	},
+type projectsOptions struct {
+	shell string
+	repo  string
 }
 
-var projectsListCmd = &cobra.Command{
-	Use:   "list",
-	Short: "List known projects",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return runProjectsList()
-	},
-}
+func newProjectsCmd() *cobra.Command {
+	opts := &projectsOptions{}
+	cmd := &cobra.Command{
+		Use:   "projects",
+		Short: "Manage project scope (optional)",
+		Long: "Sage stores all entries in one global database (~/.sage/sage.db).\n\n" +
+			"Projects are an optional scope: when activated in your shell, `add`, `timeline`,\n" +
+			"`state`, and `tag` default to that project. `view <id>` always stays global.\n\n" +
+			"Activation prints shell code you should eval (like a Python venv).",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runProjectsList()
+		},
+	}
+	cmd.PersistentFlags().StringVar(&opts.shell, "shell", "sh", "shell type for activation (sh|fish)")
 
-var projectsCurrentCmd = &cobra.Command{
-	Use:   "current",
-	Short: "Show current active project (if any)",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		p := activeProjectFromEnv()
-		if p == "" {
-			fmt.Println("(none)")
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List known projects",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runProjectsList()
+		},
+	}
+
+	current := &cobra.Command{
+		Use:   "current",
+		Short: "Show current active project (if any)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p := activeProjectFromEnv()
+			if p == "" {
+				fmt.Println("(none)")
+				return nil
+			}
+			fmt.Println(p)
 			return nil
-		}
-		fmt.Println(p)
-		return nil
-	},
-}
+		},
+	}
 
-var projectsDetectCmd = &cobra.Command{
-	Use:   "detect",
-	Short: "Suggest a project name from the current repo",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		s := suggestedProjectFromRepo(projectsRepo)
-		if s == "" {
-			fmt.Println("(unknown)")
+	detect := &cobra.Command{
+		Use:   "detect",
+		Short: "Suggest a project name from the current repo",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s := suggestedProjectFromRepo(opts.repo)
+			if s == "" {
+				fmt.Println("(unknown)")
+				return nil
+			}
+			fmt.Println(s)
 			return nil
-		}
-		fmt.Println(s)
-		return nil
-	},
-}
+		},
+	}
+	detect.Flags().StringVar(&opts.repo, "repo", "", "path to repo (for detect)")
+	_ = detect.Flags().MarkHidden("repo")
 
-var projectsActivateCmd = &cobra.Command{
-	Use:   "activate <name>",
-	Short: "Activate a project scope in your shell",
-	Args:  cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		name := normalizeProjectName(args[0])
-		if name == "" {
-			return fmt.Errorf("invalid project name")
-		}
+	activate := &cobra.Command{
+		Use:   "activate <name>",
+		Short: "Activate a project scope in your shell",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runProjectsActivate(opts, args[0])
+		},
+	}
 
-		sk := parseShellKind(projectsShell)
-		switch sk {
-		case shellFish:
-			fmt.Printf("set -gx SAGE_PROJECT %q\n", name)
-		default:
-			fmt.Printf("export SAGE_PROJECT=%q\n", name)
-		}
-		return nil
-	},
-}
+	deactivate := &cobra.Command{
+		Use:   "deactivate",
+		Short: "Deactivate project scope in your shell",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runProjectsDeactivate(opts)
+		},
+	}
 
-var projectsDeactivateCmd = &cobra.Command{
-	Use:   "deactivate",
-	Short: "Deactivate project scope in your shell",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		sk := parseShellKind(projectsShell)
-		switch sk {
-		case shellFish:
-			fmt.Println("set -e SAGE_PROJECT")
-		default:
-			fmt.Println("unset SAGE_PROJECT")
-		}
-		return nil
-	},
-}
-
-var projectsPromptCmd = &cobra.Command{
-	Use:   "prompt",
-	Short: "Print the active project (for shell prompts)",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		p := activeProjectFromEnv()
-		if p == "" {
+	promptCmd := &cobra.Command{
+		Use:   "prompt",
+		Short: "Print the active project (for shell prompts)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p := activeProjectFromEnv()
+			if p == "" {
+				return nil
+			}
+			fmt.Printf("sage:%s", p)
 			return nil
-		}
-		fmt.Printf("sage:%s", p)
-		return nil
-	},
+		},
+	}
+
+	cmd.AddCommand(list, current, detect, activate, deactivate, promptCmd)
+	return cmd
+}
+
+func runProjectsActivate(opts *projectsOptions, raw string) error {
+	name := normalizeProjectName(raw)
+	if name == "" {
+		return fmt.Errorf("invalid project name")
+	}
+
+	sk, err := parseShellKind(opts.shell)
+	if err != nil {
+		return err
+	}
+	switch sk {
+	case shellFish:
+		fmt.Printf("set -gx SAGE_PROJECT %q\n", name)
+	default:
+		fmt.Printf("export SAGE_PROJECT=%q\n", name)
+	}
+	return nil
+}
+
+func runProjectsDeactivate(opts *projectsOptions) error {
+	sk, err := parseShellKind(opts.shell)
+	if err != nil {
+		return err
+	}
+	switch sk {
+	case shellFish:
+		fmt.Println("set -e SAGE_PROJECT")
+	default:
+		fmt.Println("unset SAGE_PROJECT")
+	}
+	return nil
 }
 
 func runProjectsList() error {
@@ -120,6 +145,7 @@ func runProjectsList() error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = s.Close() }()
 
 	projects, err := s.ListProjects()
 	if err != nil {
@@ -163,28 +189,15 @@ func runProjectsList() error {
 	return nil
 }
 
-func parseShellKind(s string) shellKind {
+func parseShellKind(s string) (shellKind, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	s = strings.TrimPrefix(s, ".")
 	switch s {
+	case "", "sh", "bash", "zsh":
+		return shellSh, nil
 	case "fish":
-		return shellFish
+		return shellFish, nil
 	default:
-		return shellSh
+		return "", fmt.Errorf("unsupported shell %q (use sh or fish)", s)
 	}
-}
-
-func init() {
-	projectsCmd.PersistentFlags().StringVar(&projectsShell, "shell", "sh", "shell type for activation (sh|fish)")
-	projectsCmd.PersistentFlags().StringVar(&projectsRepo, "repo", "", "path to repo (for detect)")
-	_ = projectsCmd.PersistentFlags().MarkHidden("repo")
-
-	projectsCmd.AddCommand(projectsListCmd)
-	projectsCmd.AddCommand(projectsCurrentCmd)
-	projectsCmd.AddCommand(projectsDetectCmd)
-	projectsCmd.AddCommand(projectsActivateCmd)
-	projectsCmd.AddCommand(projectsDeactivateCmd)
-	projectsCmd.AddCommand(projectsPromptCmd)
-
-	rootCmd.AddCommand(projectsCmd)
 }

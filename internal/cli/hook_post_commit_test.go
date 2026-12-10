@@ -38,7 +38,7 @@ func TestRunHookPostCommit_AppendsOnceDeterministic(t *testing.T) {
 		t.Fatalf("openGlobalStore: %v", err)
 	}
 
-	events, err := s.List()
+	events, err := s.List(event.Filter{})
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}

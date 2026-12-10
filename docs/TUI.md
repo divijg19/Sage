@@ -31,15 +31,20 @@ Useful keys:
 - `n` to start a quick entry
 - `r` to reload
 - `Tab` to switch between browse and inspect modes on narrow terminals
+- `?` to open the in-TUI help
+- mouse wheel to move through the timeline
 - `Esc` to close the active drawer/input
 - `q` to quit
 
 Command bar shortcuts:
 
-- `add`, `new`, or `record` to open quick entry for a record
+- `add`, `new`, `record`, or `n` to open quick entry for a record
 - `decision` to open quick entry for a decision
-- `filters` to open the filter palette
-- `reload` to refresh Chronicle
+- `filters` (or `filter`, `f`) to open the filter palette
+- `reload` (or `refresh`) to refresh Chronicle
 - `clear` to clear search and filters
-- `view <id>` to jump to a visible entry by numeric ID
-- `quit` to exit
+- `view <id>` to jump to an entry by numeric ID (filters hiding it are cleared)
+- `help` or `?` to open the help overlay
+- `quit`, `q`, or `exit` to exit
+
+Up/down in the command bar cycles through command history. Pasted text is inserted into whichever field is focused.

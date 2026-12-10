@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/divijg19/sage/internal/event"
@@ -45,7 +47,8 @@ func TestNewChronicleModel_SeedsState(t *testing.T) {
 }
 
 func TestChronicleModel_BreakpointsAndDimensions(t *testing.T) {
-	compact := chronicleModel{width: 80, height: 30}
+	compact := newChronicleModel(chronicleOptions{})
+	compact.width, compact.height = 80, 30
 	if !compact.isCompact() || compact.isMedium() {
 		t.Fatalf("expected compact breakpoint for width=80")
 	}
@@ -56,18 +59,20 @@ func TestChronicleModel_BreakpointsAndDimensions(t *testing.T) {
 		t.Fatalf("unexpected compact timeline height: %d", got)
 	}
 
-	medium := chronicleModel{width: 100, height: 30}
+	medium := newChronicleModel(chronicleOptions{})
+	medium.width, medium.height = 100, 30
 	if medium.isCompact() || !medium.isMedium() {
 		t.Fatalf("expected medium breakpoint for width=100")
 	}
 	if got := medium.timelineWidth(); got != 70 {
 		t.Fatalf("unexpected medium timeline width: %d", got)
 	}
-	if got := medium.timelineHeight(); got != 10 {
+	if got := medium.timelineHeight(); got != 8 {
 		t.Fatalf("unexpected medium timeline height: %d", got)
 	}
 
-	wide := chronicleModel{width: 130, height: 30}
+	wide := newChronicleModel(chronicleOptions{})
+	wide.width, wide.height = 130, 30
 	if wide.isCompact() || wide.isMedium() {
 		t.Fatalf("expected wide breakpoint for width=130")
 	}
@@ -84,7 +89,7 @@ func TestUpdateFilterPalette_KindCannotDisableAll(t *testing.T) {
 	m.events = []event.Event{
 		{
 			Seq:       1,
-			Timestamp: time.Date(2026, 4, 20, 9, 0, 0, 0, time.UTC),
+			Timestamp: time.Date(2026, 4, 20, 9, 0, 0, 0, time.Local),
 			Kind:      event.RecordKind,
 			Title:     "one",
 		},
@@ -96,7 +101,7 @@ func TestUpdateFilterPalette_KindCannotDisableAll(t *testing.T) {
 	}
 	m.filterIndex = 1 + len(m.projects) // first kind row when there are no projects
 
-	next := m.updateFilterPalette(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	next := m.updateFilterPalette(tea.KeyPressMsg{Code: tea.KeySpace})
 	if !next.kindFilter[event.RecordKind] {
 		t.Fatalf("expected record kind to stay enabled when it is the last enabled kind")
 	}
@@ -105,20 +110,20 @@ func TestUpdateFilterPalette_KindCannotDisableAll(t *testing.T) {
 func TestUpdateFilterPalette_TogglesScopeAndTags(t *testing.T) {
 	m := newChronicleModel(chronicleOptions{})
 	m.events = []event.Event{
-		{Seq: 1, Timestamp: time.Date(2026, 4, 20, 9, 0, 0, 0, time.UTC), Project: "alpha", Kind: event.RecordKind, Title: "one", Tags: []string{"auth"}},
+		{Seq: 1, Timestamp: time.Date(2026, 4, 20, 9, 0, 0, 0, time.Local), Project: "alpha", Kind: event.RecordKind, Title: "one", Tags: []string{"auth"}},
 	}
 	m.projects = []string{"alpha", "beta"}
 	m.availableTags = []string{"auth"}
 	m.selectedProject = "alpha"
 
 	m.filterIndex = 0
-	next := m.updateFilterPalette(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	next := m.updateFilterPalette(tea.KeyPressMsg{Code: tea.KeySpace})
 	if next.selectedProject != "" {
 		t.Fatalf("expected all-projects toggle to clear selected project, got %q", next.selectedProject)
 	}
 
 	next.filterIndex = 1 + len(next.projects) + 3
-	next = next.updateFilterPalette(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	next = next.updateFilterPalette(tea.KeyPressMsg{Code: tea.KeySpace})
 	if !next.tagFilter["auth"] {
 		t.Fatalf("expected tag toggle to enable auth")
 	}
@@ -126,18 +131,20 @@ func TestUpdateFilterPalette_TogglesScopeAndTags(t *testing.T) {
 		t.Fatalf("unexpected tag enable status: %q", next.status)
 	}
 
-	next = next.updateFilterPalette(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	next = next.updateFilterPalette(tea.KeyPressMsg{Code: tea.KeySpace})
 	if next.tagFilter["auth"] {
 		t.Fatalf("expected second tag toggle to disable auth")
 	}
 }
 
-func TestUpdateSearch_EnterAndEscape(t *testing.T) {
+func TestBottomInput_SearchEnterAndEscape(t *testing.T) {
 	m := fixtureChronicleModel(100, 24)
-	m.focused = "search"
+	m.focused = "input"
+	m.inputMode = chronicleInputSearch
+	m.queryInput.Focus()
 	m.queryInput.SetValue("durability")
 
-	model, _ := m.updateSearch(tea.KeyMsg{Type: tea.KeyEnter})
+	model, _ := m.updateBottomInput(tea.KeyPressMsg{Code: tea.KeyEnter})
 	afterEnter := model.(chronicleModel)
 	if afterEnter.focused != "" {
 		t.Fatalf("expected search focus to clear on enter")
@@ -149,9 +156,10 @@ func TestUpdateSearch_EnterAndEscape(t *testing.T) {
 		t.Fatalf("unexpected enter status: %q", afterEnter.status)
 	}
 
-	afterEnter.focused = "search"
+	afterEnter.focused = "input"
+	afterEnter.queryInput.Focus()
 	afterEnter.queryInput.SetValue("  stale cache  ")
-	model, _ = afterEnter.updateSearch(tea.KeyMsg{Type: tea.KeyEsc})
+	model, _ = afterEnter.updateBottomInput(tea.KeyPressMsg{Code: tea.KeyEscape})
 	afterEsc := model.(chronicleModel)
 	if afterEsc.status != `Search applied: "stale cache"` {
 		t.Fatalf("unexpected esc status: %q", afterEsc.status)
@@ -161,25 +169,25 @@ func TestUpdateSearch_EnterAndEscape(t *testing.T) {
 func TestBottomInput_SearchAndModeToggle(t *testing.T) {
 	m := fixtureChronicleModel(100, 24)
 
-	model, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	model, _ := m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	afterSlash := model.(chronicleModel)
 	if afterSlash.focused != "input" || afterSlash.inputMode != chronicleInputSearch {
 		t.Fatalf("expected slash to focus search input, focused=%q mode=%q", afterSlash.focused, afterSlash.inputMode)
 	}
 
-	model, _ = afterSlash.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	model, _ = afterSlash.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	typing := model.(chronicleModel)
 	if typing.query != "a" {
 		t.Fatalf("expected live search query to update, got %q", typing.query)
 	}
 
-	model, _ = typing.Update(tea.KeyMsg{Type: tea.KeyTab})
+	model, _ = typing.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	commandMode := model.(chronicleModel)
 	if commandMode.inputMode != chronicleInputCommand {
 		t.Fatalf("expected tab to switch bottom input to command mode")
 	}
 
-	model, _ = commandMode.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	model, _ = commandMode.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	closed := model.(chronicleModel)
 	if closed.focused != "" {
 		t.Fatalf("expected escape to close bottom input")
@@ -189,11 +197,11 @@ func TestBottomInput_SearchAndModeToggle(t *testing.T) {
 func TestBottomInput_CommandExecution(t *testing.T) {
 	m := fixtureChronicleModel(100, 24)
 
-	model, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{':'}})
+	model, _ := m.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
 	commandMode := model.(chronicleModel)
 	commandMode.commandInput.SetValue("view 2")
 
-	model, _ = commandMode.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model, _ = commandMode.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	viewing := model.(chronicleModel)
 	if viewing.focused != "" {
 		t.Fatalf("expected command enter to close bottom input")
@@ -221,7 +229,7 @@ func TestRenderTimelineRow_EntryOpenShowsSortedTagsAndExcerpt(t *testing.T) {
 		EntryOpen: true,
 		Event: event.Event{
 			Seq:       7,
-			Timestamp: time.Date(2026, 4, 20, 15, 4, 0, 0, time.UTC),
+			Timestamp: time.Date(2026, 4, 20, 15, 4, 0, 0, time.Local),
 			Kind:      event.DecisionKind,
 			Title:     "Investigate drift",
 			Tags:      []string{"zeta", "alpha"},
@@ -229,7 +237,7 @@ func TestRenderTimelineRow_EntryOpenShowsSortedTagsAndExcerpt(t *testing.T) {
 		PreviewBody: "one\ntwo\nthree\nfour\nfive",
 	}
 
-	lines := m.renderTimelineRow(row, false, 80)
+	lines := m.renderTimelineRow(newChronicleTheme(), row, false, 80)
 	if len(lines) != 7 {
 		t.Fatalf("expected 7 lines (title, meta, excerpt), got %d", len(lines))
 	}
@@ -269,7 +277,7 @@ func TestRenderPreview_DayAndEntry(t *testing.T) {
 		Kind: chronicleRowEntry,
 		Event: event.Event{
 			Seq:       9,
-			Timestamp: time.Date(2026, 4, 20, 15, 4, 0, 0, time.UTC),
+			Timestamp: time.Date(2026, 4, 20, 15, 4, 0, 0, time.Local),
 			Project:   "",
 			Kind:      event.DecisionKind,
 			Title:     "",
@@ -293,13 +301,13 @@ func TestRenderPreview_DayAndEntry(t *testing.T) {
 
 func TestView_CompactHintsAndOverlay(t *testing.T) {
 	m := fixtureChronicleModel(80, 24)
-	view := ansi.Strip(m.View())
+	view := ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "tab") || !strings.Contains(view, "inspect") {
 		t.Fatalf("expected compact-mode inspect hint")
 	}
 
 	m.showFilters = true
-	view = ansi.Strip(m.View())
+	view = ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "Filter Chronicle") {
 		t.Fatalf("expected filter overlay to be rendered")
 	}
@@ -308,7 +316,7 @@ func TestView_CompactHintsAndOverlay(t *testing.T) {
 func TestCompactTabModeAndScrollVisibility(t *testing.T) {
 	m := fixtureChronicleModel(80, 24)
 
-	model, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	model, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	afterTab := model.(chronicleModel)
 	if !afterTab.showPreview {
 		t.Fatalf("expected compact tab to switch to inspector mode")
@@ -326,13 +334,95 @@ func TestCompactTabModeAndScrollVisibility(t *testing.T) {
 	}
 }
 
+func TestCommandView_FindsEntryHiddenByFilters(t *testing.T) {
+	m := fixtureChronicleModel(100, 24)
+	m.query = "does-not-match"
+	m.queryInput.SetValue(m.query)
+	m.kindFilter = map[event.EntryKind]bool{event.DecisionKind: true}
+	m.selectedProject = "beta"
+	m.rebuildRows(0)
+
+	if !m.selectEventBySeq(1) {
+		t.Fatalf("expected view to override filters hiding entry 1")
+	}
+	if m.query != "" {
+		t.Fatalf("expected search to be cleared, got %q", m.query)
+	}
+	if m.selectedProject != "" {
+		t.Fatalf("expected project scope to be cleared, got %q", m.selectedProject)
+	}
+	row := m.selected()
+	if row == nil || row.Kind != chronicleRowEntry || row.Event.Seq != 1 {
+		t.Fatalf("expected entry 1 selected, got %#v", row)
+	}
+}
+
+func TestFilterChronicleEvents_EmptyProjectMatchesGlobal(t *testing.T) {
+	events := []event.Event{
+		{Seq: 1, Project: "", Title: "legacy"},
+		{Seq: 2, Project: "alpha", Title: "scoped"},
+	}
+
+	got := filterChronicleEvents(events, chronicleFilters{Project: "global"})
+	if len(got) != 1 || got[0].Seq != 1 {
+		t.Fatalf("expected legacy empty project to match global, got %#v", got)
+	}
+}
+
+func TestFinishQuickEntry_KeepsDraftOnStoreError(t *testing.T) {
+	homeFile := filepath.Join(t.TempDir(), "home-file")
+	if err := os.WriteFile(homeFile, nil, 0o600); err != nil {
+		t.Fatalf("write home file: %v", err)
+	}
+	t.Setenv("HOME", homeFile)
+
+	draft := writeEditorTempFile(t, "edited notes")
+	m := fixtureChronicleModel(100, 24)
+	m.showQuick = true
+	m.pending = &chroniclePendingEditor{
+		launch: &editorLaunch{tempPath: draft},
+	}
+
+	model, _ := m.finishQuickEntry(nil)
+	after := model.(chronicleModel)
+	if after.showQuick {
+		t.Fatalf("expected overlay to close")
+	}
+	if after.statusTone != chronicleStatusError {
+		t.Fatalf("expected error tone, got %q", after.statusTone)
+	}
+	if !strings.Contains(after.status, "draft kept at") {
+		t.Fatalf("expected draft path in status, got %q", after.status)
+	}
+	if _, err := os.Stat(draft); err != nil {
+		t.Fatalf("expected draft to be kept: %v", err)
+	}
+}
+
+func TestFinishQuickEntry_ErrorClosesOverlay(t *testing.T) {
+	m := fixtureChronicleModel(100, 24)
+	m.showQuick = true
+	m.pending = &chroniclePendingEditor{
+		launch: &editorLaunch{tempPath: filepath.Join(t.TempDir(), "missing.md")},
+	}
+
+	model, _ := m.finishQuickEntry(nil)
+	after := model.(chronicleModel)
+	if after.showQuick {
+		t.Fatalf("expected quick entry overlay to close after an error")
+	}
+	if after.statusTone != chronicleStatusError {
+		t.Fatalf("expected error tone, got %q", after.statusTone)
+	}
+}
+
 func TestQuickEntryValidationAndCancel(t *testing.T) {
 	m := fixtureChronicleModel(100, 24)
 	m.openQuickEntry()
 	m.quickField = 2
 
-	model, _ := m.updateQuickEntry(tea.KeyMsg{Type: tea.KeyEnter})
-	afterEnter := *(model.(*chronicleModel))
+	model, _ := m.updateQuickEntry(tea.KeyPressMsg{Code: tea.KeyEnter})
+	afterEnter := model.(chronicleModel)
 	if afterEnter.status != "Quick entry needs a title" {
 		t.Fatalf("unexpected validation status: %q", afterEnter.status)
 	}
@@ -340,7 +430,7 @@ func TestQuickEntryValidationAndCancel(t *testing.T) {
 		t.Fatalf("expected warning tone after validation failure")
 	}
 
-	model, _ = afterEnter.updateQuickEntry(tea.KeyMsg{Type: tea.KeyEsc})
+	model, _ = afterEnter.updateQuickEntry(tea.KeyPressMsg{Code: tea.KeyEscape})
 	afterEsc := model.(chronicleModel)
 	if afterEsc.showQuick {
 		t.Fatalf("expected quick entry to close on escape")
@@ -350,12 +440,158 @@ func TestQuickEntryValidationAndCancel(t *testing.T) {
 	}
 }
 
+func TestQuickEntryHelpers(t *testing.T) {
+	m := fixtureChronicleModel(100, 24)
+	_ = m.Init() // message plumbing is covered elsewhere; ensure the command builds
+
+	m.openQuickEntry()
+	m.seedQuickEntry(event.DecisionKind, "  seeded title ")
+	if m.quickKind != event.DecisionKind {
+		t.Fatalf("expected decision kind, got %q", m.quickKind)
+	}
+	if m.titleInput.Value() != "seeded title" {
+		t.Fatalf("expected trimmed seeded title, got %q", m.titleInput.Value())
+	}
+	if m.quickField != 1 {
+		t.Fatalf("expected seeded title to advance to tags, got %d", m.quickField)
+	}
+
+	m.toggleQuickKind()
+	if m.quickKind != event.RecordKind {
+		t.Fatalf("expected toggle back to record, got %q", m.quickKind)
+	}
+	if cmd := m.focusQuickField(); cmd == nil {
+		t.Fatalf("expected a focus command for the tags field")
+	}
+}
+
+func TestToggleSelected_DayAndEntry(t *testing.T) {
+	m := fixtureChronicleModel(100, 24)
+
+	m.selectedRow = 0
+	m.toggleSelected()
+	if !m.collapsedDays["2026-04-22"] {
+		t.Fatalf("expected first day to collapse")
+	}
+	m.toggleSelected()
+	if m.collapsedDays["2026-04-22"] {
+		t.Fatalf("expected first day to expand again")
+	}
+
+	m.selectedRow = 1
+	m.toggleSelected()
+	if !m.expandedEntries[1] {
+		t.Fatalf("expected entry 1 to expand, got %#v", m.expandedEntries)
+	}
+	m.toggleSelected()
+	if m.expandedEntries[1] {
+		t.Fatalf("expected entry 1 to collapse again")
+	}
+}
+
+func TestCommandHistory_Navigation(t *testing.T) {
+	m := fixtureChronicleModel(100, 24)
+	m.commandHistory = []string{"view 1", "clear"}
+	m.commandHistoryIndex = len(m.commandHistory)
+
+	model, _ := m.historyPrevious()
+	after := model.(chronicleModel)
+	if after.commandInput.Value() != "clear" {
+		t.Fatalf("expected most recent command, got %q", after.commandInput.Value())
+	}
+
+	model, _ = after.historyPrevious()
+	after = model.(chronicleModel)
+	if after.commandInput.Value() != "view 1" {
+		t.Fatalf("expected older command, got %q", after.commandInput.Value())
+	}
+
+	model, _ = after.historyNext()
+	after = model.(chronicleModel)
+	if after.commandInput.Value() != "clear" {
+		t.Fatalf("expected forward to newer command, got %q", after.commandInput.Value())
+	}
+
+	model, _ = after.historyNext()
+	after = model.(chronicleModel)
+	if after.commandInput.Value() != "" {
+		t.Fatalf("expected past-the-end to clear the input, got %q", after.commandInput.Value())
+	}
+}
+
+func TestRememberCommand_DedupesConsecutive(t *testing.T) {
+	m := fixtureChronicleModel(100, 24)
+	m.rememberCommand("view 1")
+	m.rememberCommand("view 1")
+	m.rememberCommand("clear")
+
+	if len(m.commandHistory) != 2 {
+		t.Fatalf("expected consecutive duplicates to collapse, got %#v", m.commandHistory)
+	}
+	if m.commandHistoryIndex != 2 {
+		t.Fatalf("expected index at end, got %d", m.commandHistoryIndex)
+	}
+}
+
+func TestHelpOverlay_OpensAndCloses(t *testing.T) {
+	m := fixtureChronicleModel(100, 24)
+
+	model, _ := m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	opened := model.(chronicleModel)
+	if !opened.showHelp {
+		t.Fatalf("expected help overlay to open")
+	}
+
+	model, _ = opened.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	closed := model.(chronicleModel)
+	if closed.showHelp {
+		t.Fatalf("expected help overlay to close")
+	}
+}
+
+func TestMouseWheel_MovesSelection(t *testing.T) {
+	m := fixtureChronicleModel(100, 24)
+	m.selectedRow = 1
+
+	model, _ := m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	after := model.(chronicleModel)
+	if after.selectedRow != 2 {
+		t.Fatalf("expected wheel down to advance selection, got %d", after.selectedRow)
+	}
+
+	model, _ = after.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	after = model.(chronicleModel)
+	if after.selectedRow != 1 {
+		t.Fatalf("expected wheel up to move selection back, got %d", after.selectedRow)
+	}
+}
+
+func TestView_RequestsMouseMode(t *testing.T) {
+	m := fixtureChronicleModel(100, 24)
+	if got := m.View().MouseMode; got != tea.MouseModeCellMotion {
+		t.Fatalf("expected cell-motion mouse mode, got %v", got)
+	}
+}
+
+func TestPasteIntoFocusedInput(t *testing.T) {
+	m := fixtureChronicleModel(100, 24)
+	m.focused = "input"
+	m.inputMode = chronicleInputSearch
+	m.queryInput.Focus()
+
+	model, _ := m.pasteIntoFocusedInput(tea.PasteMsg{Content: "pasted text"})
+	after := model.(chronicleModel)
+	if after.query != "pasted text" {
+		t.Fatalf("expected pasted query, got %q", after.query)
+	}
+}
+
 func fixtureChronicleModel(width int, height int) chronicleModel {
 	events := []event.Event{
 		{
 			Seq:       1,
 			ID:        "evt-1",
-			Timestamp: time.Date(2026, 4, 22, 9, 0, 0, 0, time.UTC),
+			Timestamp: time.Date(2026, 4, 22, 9, 0, 0, 0, time.Local),
 			Project:   "alpha",
 			Kind:      event.RecordKind,
 			Title:     "Investigate auth cache",
@@ -365,7 +601,7 @@ func fixtureChronicleModel(width int, height int) chronicleModel {
 		{
 			Seq:       2,
 			ID:        "evt-2",
-			Timestamp: time.Date(2026, 4, 22, 11, 30, 0, 0, time.UTC),
+			Timestamp: time.Date(2026, 4, 22, 11, 30, 0, 0, time.Local),
 			Project:   "alpha",
 			Kind:      event.DecisionKind,
 			Title:     "Switch to sqlite wal",
@@ -375,7 +611,7 @@ func fixtureChronicleModel(width int, height int) chronicleModel {
 		{
 			Seq:       3,
 			ID:        "evt-3",
-			Timestamp: time.Date(2026, 4, 23, 8, 45, 0, 0, time.UTC),
+			Timestamp: time.Date(2026, 4, 23, 8, 45, 0, 0, time.Local),
 			Project:   "",
 			Kind:      event.CommitKind,
 			Title:     "Polish chronicle layout",
@@ -399,7 +635,7 @@ func fixtureChronicleModel(width int, height int) chronicleModel {
 
 func fixtureChronicleScrollModel(width int, height int) chronicleModel {
 	events := make([]event.Event, 0, 8)
-	base := time.Date(2026, 4, 22, 9, 0, 0, 0, time.UTC)
+	base := time.Date(2026, 4, 22, 9, 0, 0, 0, time.Local)
 	for i := 0; i < 8; i++ {
 		events = append(events, event.Event{
 			Seq:       int64(i + 1),
