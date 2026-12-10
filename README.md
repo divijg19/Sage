@@ -5,11 +5,13 @@
 Install the latest release directly:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/divijg19/sage/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/divijg19/sage/main/install.sh | sh
 ```
 *<sub>View [install.sh](install.sh) to inspect.</sub>*
 
-Linux and macOS on amd64/arm64 are supported; Windows users can use the release zip. Run `bash install.sh --help` for `--version`, `--bin-dir`, `--alias` and `--uninstall`.
+Linux and macOS on amd64/arm64 are supported; Windows users can use the release zip. For Bash and Zsh, the installer sets up `chronicle` to launch `sage tui`. Open a new shell or source the shell config file printed by the installer to use it.
+
+Run `sh install.sh --help` for installer options. Add `--no-alias` to leave shell config alone, or pass it to the piped installer with `| sh -s -- --no-alias`. Use `--uninstall` to remove the binary and managed shell function.
 
 Sage is a time-aware personal system for developers who want to preserve context, reasoning, and conceptual understanding over time. It records not just _what_ you did, but **why** you did it.
 

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,7 +13,7 @@ import (
 	"testing"
 )
 
-func TestInstallScript_InstallsWithoutAliasByDefault(t *testing.T) {
+func TestInstallScript_InstallsFromStdin(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("installer only targets unix platforms")
 	}
@@ -34,31 +33,50 @@ func TestInstallScript_InstallsWithoutAliasByDefault(t *testing.T) {
 	}
 	writeChecksums(t, assetDir, assetName, fileSHA256(t, archivePath))
 
-	home := t.TempDir()
-	binDir := filepath.Join(home, ".local", "bin")
-	rcFile := filepath.Join(home, ".bashrc")
-
-	cmd := exec.Command("bash", filepath.Join(repoRoot, "install.sh"), "--version", version, "--bin-dir", binDir)
-	cmd.Env = append(os.Environ(),
-		"HOME="+home,
-		"SAGE_INSTALL_BASE_URL=file://"+filepath.Join(releaseRoot, "releases", "download"),
-		"SAGE_INSTALL_RC_FILE="+rcFile,
-	)
-	out, err := cmd.CombinedOutput()
+	script, err := os.ReadFile(filepath.Join(repoRoot, "install.sh"))
 	if err != nil {
-		t.Fatalf("install.sh failed: %v\n%s", err, out)
+		t.Fatalf("read installer: %v", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(binDir, "sage")); err != nil {
-		t.Fatalf("expected sage binary: %v", err)
-	}
+	for _, tc := range []struct {
+		name  string
+		shell string
+		args  []string
+		alias bool
+	}{
+		{name: "sh default", shell: "sh", alias: true},
+		{name: "bash default", shell: "bash", alias: true},
+		{name: "sh opt out", shell: "sh", args: []string{"-s", "--", "--no-alias"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			rcFile := filepath.Join(home, ".bashrc")
+			cmd := exec.Command(tc.shell, tc.args...)
+			cmd.Stdin = strings.NewReader(string(script))
+			cmd.Env = append(os.Environ(),
+				"HOME="+home,
+				"SHELL=/bin/bash",
+				"SAGE_INSTALL_LATEST_TAG="+version,
+				"SAGE_INSTALL_BASE_URL=file://"+filepath.Join(releaseRoot, "releases", "download"),
+				"SAGE_INSTALL_RC_FILE="+rcFile,
+			)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("install.sh failed: %v\n%s", err, out)
+			}
 
-	rcContents, err := os.ReadFile(rcFile)
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatalf("ReadFile rc: %v", err)
-	}
-	if strings.Contains(string(rcContents), "chronicle()") {
-		t.Fatalf("did not expect chronicle alias block without opt-in")
+			if _, err := os.Stat(filepath.Join(home, ".local", "bin", "sage")); err != nil {
+				t.Fatalf("expected sage binary: %v", err)
+			}
+
+			rcContents, err := os.ReadFile(rcFile)
+			if tc.alias {
+				if err != nil || !strings.Contains(string(rcContents), "function chronicle") {
+					t.Fatalf("expected Chronicle function, got %q (%v)", rcContents, err)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatalf("expected --no-alias to leave the rc file absent, got %q (%v)", rcContents, err)
+			}
+		})
 	}
 }
 
@@ -81,8 +99,12 @@ func TestInstallScript_ChronicleAliasIsIdempotent(t *testing.T) {
 	}
 
 	home := t.TempDir()
-	binDir := filepath.Join(home, ".local", "bin")
+	binDir := filepath.Join(home, "Sage's $bin")
 	rcFile := filepath.Join(home, ".bashrc")
+	legacyRC := "export KEEP=1\n# >>> sage chronicle alias >>>\nchronicle() {\n  sage tui \"$@\"\n}\n# <<< sage chronicle alias <<<\n"
+	if err := os.WriteFile(rcFile, []byte(legacyRC), 0o644); err != nil {
+		t.Fatalf("write rc: %v", err)
+	}
 
 	for i := 0; i < 2; i++ {
 		cmd := exec.Command("bash", filepath.Join(repoRoot, "install.sh"),
@@ -110,8 +132,13 @@ func TestInstallScript_ChronicleAliasIsIdempotent(t *testing.T) {
 	if strings.Count(content, "# >>> sage chronicle alias >>>") != 1 {
 		t.Fatalf("expected a single alias block, got:\n%s", content)
 	}
-	if !strings.Contains(content, "chronicle()") || !strings.Contains(content, `sage tui "$@"`) {
-		t.Fatalf("expected chronicle shell function, got:\n%s", content)
+	if !strings.Contains(content, "export KEEP=1") || strings.Contains(content, `sage tui "$@"`) {
+		t.Fatalf("expected the legacy block to be upgraded and unrelated content preserved, got:\n%s", content)
+	}
+
+	cmd := exec.Command("bash", "-c", `. "$1"; chronicle --example "two words"`, "bash", rcFile)
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "tui\n--example\ntwo words\n" {
+		t.Fatalf("expected Chronicle to invoke the installed binary and forward arguments, got %q (%v)", out, err)
 	}
 }
 
@@ -263,12 +290,13 @@ func TestInstallScript_AliasUsesDetectedShell(t *testing.T) {
 	cmd := exec.Command("bash", filepath.Join(repoRoot, "install.sh"),
 		"--version", version,
 		"--bin-dir", binDir,
-		"--alias",
 	)
 	cmd.Env = append(os.Environ(),
 		"HOME="+home,
 		"SHELL=/bin/zsh",
+		"ZDOTDIR="+home,
 		"SAGE_INSTALL_BASE_URL=file://"+filepath.Join(releaseRoot, "releases", "download"),
+		"SAGE_INSTALL_RC_FILE=",
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("install.sh failed: %v\n%s", err, out)
@@ -278,7 +306,7 @@ func TestInstallScript_AliasUsesDetectedShell(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected alias in .zshrc: %v", err)
 	}
-	if !strings.Contains(string(zshrc), "chronicle()") {
+	if !strings.Contains(string(zshrc), "function chronicle") {
 		t.Fatalf("expected chronicle alias in .zshrc, got:\n%s", zshrc)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".bashrc")); !os.IsNotExist(err) {
@@ -415,7 +443,7 @@ func writeTestTarball(path string) error {
 	gz := gzip.NewWriter(file)
 	tw := tar.NewWriter(gz)
 
-	body := []byte("#!/usr/bin/env bash\necho sage\n")
+	body := []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
 	hdr := &tar.Header{
 		Name: "sage",
 		Mode: 0o755,
@@ -448,16 +476,12 @@ func writeTestTarball(path string) error {
 
 func TestChronicleAliasBlockTemplate(t *testing.T) {
 	scriptPath := filepath.Join(repoRootFromPackage(t), "install.sh")
-	cmd := exec.Command("bash", "-lc", "source "+shellEscape(scriptPath)+"; chronicle_alias_block")
+	cmd := exec.Command("bash", "-c", `source "$1"; chronicle_alias_block /example/sage`, "bash", scriptPath)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("chronicle_alias_block failed: %v\n%s", err, out)
 	}
-	if !bytes.Contains(out, []byte(`sage tui "$@"`)) {
+	if !strings.Contains(string(out), `command '/example/sage' tui "$@"`) {
 		t.Fatalf("expected alias body to route to sage tui, got:\n%s", out)
 	}
-}
-
-func shellEscape(path string) string {
-	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
