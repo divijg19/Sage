@@ -2,7 +2,13 @@ name: CI
 
 on:
   push:
+    branches:
+      - main
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -16,6 +22,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: "1.27.x"
+          check-latest: true
           cache: true
 
       - name: Install lint tools
@@ -68,6 +75,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version: "1.27.x"
+          check-latest: true
           cache: true
 
       - name: Cross-compile (${{ matrix.goos }})
