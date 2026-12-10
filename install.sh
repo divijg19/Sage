@@ -18,20 +18,29 @@ Install Sage from a GitHub release.
 
 Usage:
   ./install.sh [options]
-  ./install.sh --uninstall [--bin-dir DIR] [--shell bash|zsh]
+  ./install.sh --uninstall [--bin-dir DIR] [--shell bash|zsh|fish]
   sh -s -- [options] < install.sh
 
 Options:
   --version TAG       Install a specific release tag (vX.Y.Z). Defaults to the latest release.
   --bin-dir DIR       Install the sage binary into DIR. Defaults to ~/.local/bin.
-  --alias             Add the `chronicle` shell function (enabled by default for Bash and Zsh).
-  --no-alias          Leave shell configuration untouched.
-  --shell SHELL       Shell rc file to update: bash or zsh. Defaults to $SHELL.
-  --uninstall         Remove the sage binary and the chronicle alias block.
+  --alias             Configure the chronicle shell function without prompting.
+  --no-alias          Leave shell configuration untouched, including any existing function.
+  --shell SHELL       Target bash, zsh, or fish. Defaults to $SHELL, or bash if
+                      $SHELL is unset.
+  --uninstall         Remove the sage binary and the managed chronicle function.
   -h, --help          Show this help text.
 
-Supported platforms: Linux and macOS on amd64/arm64.
-Windows users can use the release zip instead.
+On Linux and macOS (amd64/arm64), the installer downloads a release archive
+and checks its SHA-256 when the release checksum and a hashing tool are available.
+Windows amd64 users can use the release zip instead.
+
+The installer asks whether to add chronicle (a shortcut for sage tui) to the
+selected shell config, defaulting to yes. Without a terminal it configures the
+function automatically. Use --alias or --no-alias to skip the prompt.
+
+Shell config: ~/.bashrc, ${ZDOTDIR:-$HOME}/.zshrc, or
+${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish. The installer does not change PATH.
 
 Environment overrides:
   SAGE_INSTALL_REPO, SAGE_INSTALL_BASE_URL, SAGE_INSTALL_LATEST_API_URL,
@@ -82,15 +91,28 @@ detect_shell() {
   local shell_name="${SHELL:-bash}"
   shell_name="${shell_name##*/}"
   case "${shell_name}" in
-    bash | zsh) printf '%s\n' "${shell_name}" ;;
+    bash | zsh | fish) printf '%s\n' "${shell_name}" ;;
   esac
+}
+
+confirm_chronicle_alias() {
+  local rc_file="$1" answer
+  while :; do
+    printf 'Configure chronicle (runs sage tui) in %s? [Y/n] ' "${rc_file}" >&3
+    read -r answer <&3 || return 1
+    case "${answer}" in
+      '' | [Yy] | [Yy][Ee][Ss]) return 0 ;;
+      [Nn] | [Nn][Oo]) return 1 ;;
+    esac
+    printf 'Please enter yes or no.\n' >&3
+  done
 }
 
 validate_shell() {
   case "${TARGET_SHELL}" in
-    '' | bash | zsh) ;;
+    '' | bash | zsh | fish) ;;
     *)
-      echo "unsupported shell: ${TARGET_SHELL} (use bash or zsh)" >&2
+      echo "unsupported shell: ${TARGET_SHELL} (use bash, zsh, or fish)" >&2
       exit 1
       ;;
   esac
@@ -187,14 +209,16 @@ verify_checksum() {
   fi
 
   if ! actual="$(sha256_of "${archive}")"; then
-    echo "warning: no SHA-256 tool found; skipping verification" >&2
+    echo "warning: could not compute SHA-256; skipping verification" >&2
     return 0
   fi
 
   if [ "${actual}" != "${expected}" ]; then
     echo "checksum mismatch for ${name}" >&2
+    printf '  Expected: %s\n  Actual:   %s\n' "${expected}" "${actual}" >&2
     exit 1
   fi
+  echo "Verified SHA-256: ${name}"
 }
 
 resolve_rc_file() {
@@ -207,28 +231,53 @@ resolve_rc_file() {
   case "${shell_name}" in
     zsh) [ -z "${ZDOTDIR:-${HOME:-}}" ] || printf '%s/.zshrc\n' "${ZDOTDIR:-${HOME:-}}" ;;
     bash) [ -z "${HOME:-}" ] || printf '%s/.bashrc\n' "${HOME}" ;;
+    fish)
+      if [ -n "${XDG_CONFIG_HOME:-}" ] || [ -n "${HOME:-}" ]; then
+        printf '%s/fish/config.fish\n' "${XDG_CONFIG_HOME:-${HOME}/.config}"
+      fi
+      ;;
   esac
 }
 
 shell_quote() {
-  printf '%s\n' "$1" | sed "s/'/'\\\\''/g; 1s/^/'/; \$s/\$/'/"
+  if [ "${TARGET_SHELL}" = fish ]; then
+    printf '%s\n' "$1" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g" -e "1s/^/'/; \$s/\$/'/"
+  else
+    printf '%s\n' "$1" | sed "s/'/'\\\\''/g; 1s/^/'/; \$s/\$/'/"
+  fi
 }
 
 chronicle_alias_block() {
-  cat <<EOF
+  if [ "${TARGET_SHELL}" = fish ]; then
+    cat <<EOF
+# >>> sage chronicle alias >>>
+function chronicle
+  command $(shell_quote "$1") tui \$argv
+end
+# <<< sage chronicle alias <<<
+EOF
+  else
+    cat <<EOF
 # >>> sage chronicle alias >>>
 function chronicle {
   command $(shell_quote "$1") tui "\$@"
 }
 # <<< sage chronicle alias <<<
 EOF
+  fi
 }
 
 update_chronicle_alias_block() {
   local rc_file="$1"
   local block="$2"
-  local tmp
-  tmp="$(mktemp "${rc_file}.sage.XXXXXX")"
+  local tmp input="${rc_file}"
+  if [ ! -e "${rc_file}" ]; then
+    input=/dev/null
+  elif [ ! -f "${rc_file}" ]; then
+    echo "not a regular shell config file: ${rc_file}" >&2
+    return 1
+  fi
+  tmp="$(mktemp "${rc_file}.sage.XXXXXX")" || return 1
 
   if ! CHRONICLE_BLOCK="${block}" awk '
     BEGIN { block = ENVIRON["CHRONICLE_BLOCK"] }
@@ -251,7 +300,7 @@ update_chronicle_alias_block() {
         print block
       }
     }
-  ' "${rc_file}" > "${tmp}"; then
+  ' "${input}" > "${tmp}"; then
     rm -f "${tmp}"
     echo "could not update the managed Chronicle block in ${rc_file}" >&2
     return 1
@@ -266,10 +315,14 @@ update_chronicle_alias_block() {
 }
 
 install_binary() {
-  local source_bin="$1"
+  local source_bin="$1" target="${BIN_DIR}/sage" staged
   mkdir -p "${BIN_DIR}"
+  if [ -d "${target}" ]; then
+    echo "cannot install Sage: ${target} is a directory" >&2
+    return 1
+  fi
 
-  local staged="${BIN_DIR}/.sage.tmp.$$"
+  staged="$(mktemp "${BIN_DIR}/.sage.XXXXXX")"
   if command -v install >/dev/null 2>&1; then
     if ! install -m 0755 "${source_bin}" "${staged}"; then
       rm -f "${staged}"
@@ -282,7 +335,10 @@ install_binary() {
     fi
   fi
 
-  mv -f "${staged}" "${BIN_DIR}/sage"
+  if ! mv -f "${staged}" "${target}"; then
+    rm -f "${staged}"
+    return 1
+  fi
 }
 
 path_hint() {
@@ -290,8 +346,13 @@ path_hint() {
     *":${BIN_DIR}:"*) return 0 ;;
   esac
 
-  echo "Add ${BIN_DIR} to your PATH:"
-  printf "  export PATH=%s:\"\$PATH\"\n" "$(shell_quote "${BIN_DIR}")"
+  if [ "${TARGET_SHELL}" = fish ]; then
+    echo "${BIN_DIR} is not on PATH. To run sage by name in Fish:"
+    printf "  set -gx PATH %s \$PATH\n" "$(shell_quote "${BIN_DIR}")"
+  else
+    echo "${BIN_DIR} is not on PATH. To run sage by name in Bash or Zsh:"
+    printf "  export PATH=%s:\"\$PATH\"\n" "$(shell_quote "${BIN_DIR}")"
+  fi
 }
 
 run_uninstall() {
@@ -307,7 +368,7 @@ run_uninstall() {
   rc_file="$(resolve_rc_file "${TARGET_SHELL:-bash}")"
   if [ -f "${rc_file}" ] && grep -Fxq '# >>> sage chronicle alias >>>' "${rc_file}"; then
     update_chronicle_alias_block "${rc_file}" ''
-    echo "Removed Chronicle alias from ${rc_file}"
+    echo "Removed the managed chronicle function from ${rc_file}"
     removed=1
   fi
 
@@ -391,16 +452,24 @@ main() {
   require awk
   require uname
 
-  local os_name arch version asset_url asset_name archive_path extract_dir rc_file
+  local os_name arch version asset_url asset_name archive_path extract_dir rc_file alias_status reported
   rc_file=""
-  if [ "${ALIAS_MODE}" != off ]; then
-    if [ "${ALIAS_MODE}" = on ]; then
-      TARGET_SHELL="${TARGET_SHELL:-bash}"
-    fi
+  if [ "${ALIAS_MODE}" = off ]; then
+    alias_status="skipped (--no-alias; shell configuration unchanged)"
+  else
     rc_file="$(resolve_rc_file "${TARGET_SHELL}")"
-    if [ -z "${rc_file}" ] && [ "${ALIAS_MODE}" = on ]; then
-      echo "cannot locate a shell rc file; pass --shell bash|zsh with HOME set, or set SAGE_INSTALL_RC_FILE" >&2
-      exit 1
+    if [ -z "${rc_file}" ]; then
+      if [ "${ALIAS_MODE}" = on ]; then
+        echo "cannot locate a shell config file; pass --shell bash|zsh|fish with HOME set, or set SAGE_INSTALL_RC_FILE" >&2
+        exit 1
+      fi
+      alias_status="skipped (no supported shell config path; use --shell bash|zsh|fish to select one)"
+    elif [ "${ALIAS_MODE}" = auto ] && ( : ) 2>/dev/null </dev/tty; then
+      # Use the controlling terminal so a piped installer never reads answers from its script.
+      if ! confirm_chronicle_alias "${rc_file}" 3<> /dev/tty; then
+        rc_file=""
+        alias_status="skipped (shell configuration unchanged)"
+      fi
     fi
   fi
 
@@ -414,10 +483,10 @@ main() {
   extract_dir="${tmp_dir}/extract"
   trap 'rm -rf "${tmp_dir}"' 0
 
-  echo "Installing Sage ${version} for ${os_name}/${arch}..."
+  echo "Downloading Sage ${version} for ${os_name}/${arch}: ${asset_url}"
   if ! release_curl "${asset_url}" -o "${archive_path}"; then
     echo "failed to download ${asset_url}" >&2
-    echo "check --version (expected a tag like v0.8.5) and your network" >&2
+    echo "check that release ${version} publishes ${asset_name} and that the download URL is reachable" >&2
     exit 1
   fi
   verify_checksum "${archive_path}" "${version}"
@@ -432,21 +501,32 @@ main() {
     echo "release archive did not contain an executable sage binary" >&2
     exit 1
   fi
-  if ! "${extract_dir}/sage" version >/dev/null 2>&1; then
-    echo "warning: the downloaded sage binary did not run on this system" >&2
-  fi
-
   install_binary "${extract_dir}/sage"
   echo "Installed: ${BIN_DIR}/sage"
-
-  if [ -n "${rc_file}" ]; then
-    mkdir -p "$(dirname "${rc_file}")"
-    : >> "${rc_file}"
-    update_chronicle_alias_block "${rc_file}" "$(chronicle_alias_block "${BIN_DIR}/sage")"
-    echo "Configured Chronicle alias in ${rc_file}; open a new shell or source that file to use it."
+  if reported="$("${BIN_DIR}/sage" version 2>/dev/null)"; then
+    if [ "${reported}" = "sage ${version}" ]; then
+      echo "Version: ${reported}"
+    else
+      printf 'warning: expected sage %s; version command reported: %s\n' "${version}" "${reported}" >&2
+    fi
+  else
+    echo "warning: could not confirm the installed version with ${BIN_DIR}/sage version" >&2
   fi
 
-  path_hint || true
+  if [ -n "${rc_file}" ]; then
+    if ! mkdir -p "$(dirname "${rc_file}")" ||
+       ! update_chronicle_alias_block "${rc_file}" "$(chronicle_alias_block "${BIN_DIR}/sage")"; then
+      echo "Chronicle: could not configure the shell function in ${rc_file}" >&2
+      exit 1
+    fi
+    echo "Chronicle: shell function configured in ${rc_file}"
+    printf 'To use it in a %s session, run:\n  source %s\n  chronicle\n' "${TARGET_SHELL:-target shell}" "$(shell_quote "${rc_file}")"
+  else
+    echo "Chronicle: ${alias_status}"
+  fi
+
+  printf 'Launch Chronicle directly:\n  %s tui\n' "$(shell_quote "${BIN_DIR}/sage")"
+  path_hint
 }
 
 # BASH_SOURCE is unset when Bash reads the script from stdin.
