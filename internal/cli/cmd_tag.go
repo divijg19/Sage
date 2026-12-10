@@ -2,73 +2,74 @@ package cli
 
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/divijg19/sage/internal/event"
 	"github.com/spf13/cobra"
+
+	"github.com/divijg19/sage/internal/event"
 )
 
-var tagCmd = &cobra.Command{
-	Use:   "tag [id] [name]",
-	Short: "List tags, or tag entries",
-	Long: "Tags are optional, user-defined strings used for filtering and finding entries.\n\n" +
-		"Forms:\n" +
-		"  sage tag                 List configured tags with counts (scoped by active project)\n" +
-		"  sage tag \"name\"          List entries with tag (scoped by active project)\n" +
-		"  sage tag <id> \"name\"     Apply tag(s) to an entry (comma-separated supported)",
-	Args: cobra.ArbitraryArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		s, err := openGlobalStore()
-		if err != nil {
-			return err
-		}
-
-		switch len(args) {
-		case 0:
-			return runTagList(s)
-		case 1:
-			name := strings.TrimSpace(args[0])
-			if name == "" {
-				return runTagList(s)
-			}
-			if isDigitsOnly(name) {
-				return fmt.Errorf("to tag an entry, use: sage tag <id> \"name\"")
-			}
-			name = strings.TrimPrefix(name, "#")
-			return runTagShow(s, name)
-		case 2:
-			id, err := strconv.ParseInt(strings.TrimSpace(args[0]), 10, 64)
-			if err != nil || id <= 0 {
-				return fmt.Errorf("invalid entry id: %s", args[0])
-			}
-			return runTagApply(s, id, args[1])
-		default:
-			return fmt.Errorf("usage: sage tag | sage tag \"name\" | sage tag <id> \"name\"")
-		}
-	},
+type tagOptions struct {
+	all     bool
+	project string
 }
 
-var tagAll bool
-var tagProject string
-
-func init() {
-	tagCmd.Flags().BoolVar(&tagAll, "all", false, "show entries from all projects")
-	tagCmd.Flags().StringVar(&tagProject, "project", "", "override project scope (ignores active project)")
-	rootCmd.AddCommand(tagCmd)
-}
-
-func runTagList(s storeLike) error {
-	project, filter := resolveProjectFilter(tagProject, tagAll)
-	var events []event.Event
-	var err error
-	if filter {
-		events, err = s.ListByProject(project)
-	} else {
-		events, err = s.List()
+func newTagCmd() *cobra.Command {
+	opts := &tagOptions{}
+	cmd := &cobra.Command{
+		Use:   "tag [id] [name]",
+		Short: "List tags, or tag entries",
+		Long: "Tags are optional, user-defined strings used for filtering and finding entries.\n\n" +
+			"Forms:\n" +
+			"  sage tag                 List configured tags with counts (scoped by active project)\n" +
+			"  sage tag \"name\"          List entries with tag (scoped by active project)\n" +
+			"  sage tag <id> \"name\"     Apply tag(s) to an entry (comma-separated supported)",
+		Args: cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runTag(opts, args)
+		},
 	}
+
+	cmd.Flags().BoolVar(&opts.all, "all", false, "show entries from all projects")
+	cmd.Flags().StringVar(&opts.project, "project", "", "override project scope (ignores active project)")
+	return cmd
+}
+
+func runTag(opts *tagOptions, args []string) error {
+	s, err := openGlobalStore()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.Close() }()
+
+	switch len(args) {
+	case 0:
+		return runTagList(s, opts)
+	case 1:
+		name := strings.TrimSpace(args[0])
+		if name == "" {
+			return runTagList(s, opts)
+		}
+		if isDigitsOnly(name) {
+			return fmt.Errorf("to tag an entry, use: sage tag <id> \"name\"")
+		}
+		return runTagShow(s, strings.TrimPrefix(name, "#"), opts)
+	case 2:
+		id, err := strconv.ParseInt(strings.TrimSpace(args[0]), 10, 64)
+		if err != nil || id <= 0 {
+			return fmt.Errorf("invalid entry id: %s", args[0])
+		}
+		return runTagApply(s, id, args[1])
+	default:
+		return fmt.Errorf("usage: sage tag | sage tag \"name\" | sage tag <id> \"name\"")
+	}
+}
+
+func runTagList(s storeLike, opts *tagOptions) error {
+	project, _ := resolveProjectFilter(opts.project, opts.all)
+	events, err := s.List(event.Filter{Project: project})
 	if err != nil {
 		return err
 	}
@@ -100,11 +101,6 @@ func runTagList(s storeLike) error {
 		cfgSet[t] = struct{}{}
 	}
 	configured = parseTags(configured)
-
-	// Persist union so tags are truly “global + discoverable”.
-	if err := setConfiguredTags(configured); err != nil {
-		return err
-	}
 
 	fmt.Println("Tags:")
 	if len(configured) == 0 {
@@ -139,21 +135,15 @@ func runTagList(s storeLike) error {
 	return nil
 }
 
-func runTagShow(s storeLike, name string) error {
+func runTagShow(s storeLike, name string, opts *tagOptions) error {
 	tags := parseTags([]string{name})
 	if len(tags) == 0 {
 		return fmt.Errorf("invalid tag")
 	}
 	want := tags[0]
 
-	project, filter := resolveProjectFilter(tagProject, tagAll)
-	var events []event.Event
-	var err error
-	if filter {
-		events, err = s.ListByProject(project)
-	} else {
-		events, err = s.List()
-	}
+	project, _ := resolveProjectFilter(opts.project, opts.all)
+	events, err := s.List(event.Filter{Project: project})
 	if err != nil {
 		return err
 	}
@@ -200,9 +190,8 @@ func runTagApply(s storeTagger, id int64, rawName string) error {
 		set[t] = struct{}{}
 	}
 
-	// Stable output ordering.
-	outTags := append([]string(nil), tags...)
-	sort.Strings(outTags)
+	// Stable storage and output ordering.
+	sort.Strings(merged)
 
 	if err := ensureTagsConfigured(merged); err != nil {
 		return err
@@ -211,7 +200,7 @@ func runTagApply(s storeTagger, id int64, rawName string) error {
 		return err
 	}
 
-	fmt.Printf("Tagged entry %d with %s\n", id, formatTags(outTags))
+	fmt.Printf("Tagged entry %d with %s\n", id, formatTags(merged))
 	return nil
 }
 
@@ -239,20 +228,10 @@ func isDigitsOnly(s string) bool {
 	return true
 }
 
-func stdinIsTTY() bool {
-	fi, err := os.Stdin.Stat()
-	if err != nil {
-		return false
-	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
-}
-
-// Small interfaces to keep cmd_tag testable and avoid importing store in this file.
-// In practice we pass *store.Store.
+// Small interfaces to keep tag commands testable without importing store.
 
 type storeLike interface {
-	List() ([]event.Event, error)
-	ListByProject(project string) ([]event.Event, error)
+	List(filter event.Filter) ([]event.Event, error)
 }
 
 type storeTagger interface {

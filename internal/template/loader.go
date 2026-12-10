@@ -1,23 +1,25 @@
 package template
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
 func LoadAll(dir string) ([]Template, error) {
 	var templates []Template
 
+	// os.ReadDir returns entries sorted by filename, which defines the
+	// user-facing numeric template IDs.
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return templates, nil // empty is OK
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil // no templates directory is fine
+		}
+		return nil, fmt.Errorf("read templates %s: %w", dir, err)
 	}
-
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].Name() < entries[j].Name()
-	})
 
 	for _, e := range entries {
 		if e.IsDir() {

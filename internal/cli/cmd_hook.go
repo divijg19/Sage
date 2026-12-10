@@ -12,31 +12,32 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var hookRepo string
-
-var hookCmd = &cobra.Command{
-	Use:    "hook",
-	Hidden: true,
-	Short:  "Internal hook entrypoints",
+type hookOptions struct {
+	repo string
 }
 
-var hookPostCommitCmd = &cobra.Command{
-	Use:    "post-commit",
-	Hidden: true,
-	Short:  "Record a git post-commit event",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		// Hooks must never block git workflows.
-		_ = runHookPostCommit(hookRepo)
-		return nil
-	},
-}
+func newHookCmd() *cobra.Command {
+	opts := &hookOptions{}
+	cmd := &cobra.Command{
+		Use:    "hook",
+		Hidden: true,
+		Short:  "Internal hook entrypoints",
+	}
+	cmd.PersistentFlags().StringVar(&opts.repo, "repo", "", "path to repo (defaults to current directory)")
+	_ = cmd.PersistentFlags().MarkHidden("repo")
 
-func init() {
-	hookCmd.PersistentFlags().StringVar(&hookRepo, "repo", "", "path to repo (defaults to current directory)")
-	_ = hookCmd.PersistentFlags().MarkHidden("repo")
-
-	hookCmd.AddCommand(hookPostCommitCmd)
-	rootCmd.AddCommand(hookCmd)
+	postCommit := &cobra.Command{
+		Use:    "post-commit",
+		Hidden: true,
+		Short:  "Record a git post-commit event",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// Hooks must never block git workflows.
+			_ = runHookPostCommit(opts.repo)
+			return nil
+		},
+	}
+	cmd.AddCommand(postCommit)
+	return cmd
 }
 
 func runHookPostCommit(repo string) error {
@@ -83,6 +84,7 @@ func runHookPostCommit(repo string) error {
 	if err != nil {
 		return nil
 	}
+	defer func() { _ = s.Close() }()
 
 	e := event.Event{
 		ID:        eventID,
@@ -103,7 +105,7 @@ func runHookPostCommit(repo string) error {
 		},
 	}
 
-	if err := s.Append(e); err != nil {
+	if _, err := s.Append(e); err != nil {
 		// Ignore duplicates or any failures: never block git.
 		return nil
 	}

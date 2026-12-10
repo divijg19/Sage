@@ -5,16 +5,18 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/divijg19/sage/internal/event"
 )
 
-func (m chronicleModel) View() string {
+func (m chronicleModel) View() tea.View {
 	if m.width == 0 || m.height == 0 {
-		return "Loading Chronicle..."
+		return tea.NewView("Loading Chronicle...")
 	}
 
 	theme := newChronicleTheme()
@@ -34,13 +36,19 @@ func (m chronicleModel) View() string {
 	}
 
 	if m.showFilters {
-		body = m.placeOverlay(body, m.renderFilterOverlay(theme))
+		body = m.placeOverlay(theme, body, m.renderFilterOverlay(theme))
 	}
 	if m.showQuick {
-		body = m.placeOverlay(body, m.renderQuickEntryOverlay(theme))
+		body = m.placeOverlay(theme, body, m.renderQuickEntryOverlay(theme))
+	}
+	if m.showHelp {
+		body = m.placeOverlay(theme, body, m.renderHelpOverlay(theme))
 	}
 
-	return lipgloss.JoinVertical(lipgloss.Left, header, body, prompt, footer)
+	view := tea.NewView(lipgloss.JoinVertical(lipgloss.Left, header, body, prompt, footer))
+	view.AltScreen = true
+	view.MouseMode = tea.MouseModeCellMotion
+	return view
 }
 
 func (m chronicleModel) renderMasthead(theme chronicleTheme) string {
@@ -120,7 +128,7 @@ func (m chronicleModel) renderPromptBar(theme chronicleTheme) string {
 
 	label := theme.chip(prefix+" "+mode, true, m.focused == "input")
 	inputWidth := max(10, contentWidth-ansi.StringWidth(label)-1)
-	input.Width = inputWidth
+	input.SetWidth(inputWidth)
 
 	inputLine := truncateLine(label+" "+m.bottomInputDisplay(theme, input, inputWidth), contentWidth)
 	statusLine := truncateLine(theme.statusText(m.statusTone).Render(m.status), contentWidth)
@@ -153,10 +161,19 @@ func (m chronicleModel) renderWideBody(theme chronicleTheme, height int) string 
 	return lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", center, "  ", right)
 }
 
+// mediumPanelHeights splits the body between the stacked timeline and preview.
+func mediumPanelHeights(height int) (timeline int, preview int) {
+	preview = min(height-8, max(11, height/3))
+	if preview < 0 {
+		preview = 0
+	}
+	timeline = max(8, height-preview)
+	return timeline, preview
+}
+
 func (m chronicleModel) renderMediumBody(theme chronicleTheme, height int) string {
 	layout := m.bodyLayout()
-	previewHeight := min(height-8, max(11, height/3))
-	timelineHeight := max(8, height-previewHeight)
+	timelineHeight, previewHeight := mediumPanelHeights(height)
 
 	left := m.renderRail(theme, layout.leftWidth, height)
 	center := lipgloss.JoinVertical(
@@ -253,22 +270,32 @@ func (m chronicleModel) renderTimeline(theme chronicleTheme, width int, height i
 		return theme.panel(width, height, false).Render(body)
 	}
 
-	var allLines []string
-	for i, row := range m.rows {
-		allLines = append(allLines, m.renderTimelineRow(row, i == m.selectedRow, contentWidth)...)
-	}
+	// Render only the rows that intersect the visible window.
+	viewHeight := m.timelineVisibleHeight()
+	total := m.rowOffsets[len(m.rows)]
+	start := min(m.scrollLine, max(0, total-viewHeight))
+	end := min(total, start+viewHeight)
 
-	viewHeight := max(1, height-6)
-	start := min(m.scrollLine, max(0, len(allLines)-viewHeight))
-	end := min(len(allLines), start+viewHeight)
-	bodyLines := allLines[start:end]
+	first := sort.Search(len(m.rows), func(i int) bool {
+		return m.rowOffsets[i+1] > start
+	})
+	var bodyLines []string
+	for i := first; i < len(m.rows) && m.rowOffsets[i] < end; i++ {
+		lines := m.renderTimelineRow(theme, m.rows[i], i == m.selectedRow, contentWidth)
+		for j, line := range lines {
+			lineNo := m.rowOffsets[i] + j
+			if lineNo < start || lineNo >= end {
+				continue
+			}
+			bodyLines = append(bodyLines, line)
+		}
+	}
 
 	body := lipgloss.JoinVertical(lipgloss.Left, append([]string{heading, ""}, bodyLines...)...)
 	return theme.panel(width, height, false).Render(body)
 }
 
-func (m chronicleModel) renderTimelineRow(row chronicleRow, selected bool, width int) []string {
-	theme := newChronicleTheme()
+func (m chronicleModel) renderTimelineRow(theme chronicleTheme, row chronicleRow, selected bool, width int) []string {
 	selectedStyle := theme.selectedRow()
 
 	switch row.Kind {
@@ -280,7 +307,7 @@ func (m chronicleModel) renderTimelineRow(row chronicleRow, selected bool, width
 		line := fmt.Sprintf("%s %s  %s", prefix, row.DayLabel, chronicleCountLabel(row.DayCount))
 		style := theme.sectionTitle()
 		if selected {
-			style = selectedStyle.Copy().Bold(true)
+			style = selectedStyle.Bold(true)
 		}
 		return []string{truncateLine(style.Render(line), width)}
 	default:
@@ -291,27 +318,26 @@ func (m chronicleModel) renderTimelineRow(row chronicleRow, selected bool, width
 
 		project := chronicleScopeLabel(row.Event.Project)
 		metaParts := []string{titleCase(chronicleKindLabel(row.Event.Kind)), fmt.Sprintf("ID %d", row.Event.Seq), project}
-		if len(row.Event.Tags) > 0 {
-			tagParts := append([]string(nil), row.Event.Tags...)
-			sort.Strings(tagParts)
-			for i := range tagParts {
-				tagParts[i] = "#" + tagParts[i]
-			}
-			metaParts = append(metaParts, strings.Join(tagParts, " "))
+		tagLine := row.TagLine
+		if tagLine == "" && len(row.Event.Tags) > 0 {
+			tagLine = chronicleTagLine(row.Event.Tags)
+		}
+		if tagLine != "" {
+			metaParts = append(metaParts, tagLine)
 		}
 
 		marker := " "
 		if selected {
 			marker = "›"
 		}
-		head := fmt.Sprintf("%s %s  %s", marker, row.Event.Timestamp.Format("15:04"), title)
+		head := fmt.Sprintf("%s %s  %s", marker, row.Event.Timestamp.Local().Format("15:04"), title)
 		sub := "  " + strings.Join(metaParts, " · ")
 
 		headStyle := theme.body()
 		subStyle := theme.muted()
 		if selected {
-			headStyle = selectedStyle.Copy().Bold(true)
-			subStyle = selectedStyle.Copy().Foreground(theme.textSoft)
+			headStyle = selectedStyle.Bold(true)
+			subStyle = selectedStyle.Foreground(theme.textSoft)
 		}
 
 		lines := []string{
@@ -324,7 +350,7 @@ func (m chronicleModel) renderTimelineRow(row chronicleRow, selected bool, width
 				line := "    " + detail
 				style := theme.muted()
 				if selected {
-					style = selectedStyle.Copy().Foreground(theme.textSoft)
+					style = selectedStyle.Foreground(theme.textSoft)
 				}
 				lines = append(lines, truncateLine(style.Render(line), width))
 			}
@@ -371,7 +397,7 @@ func (m chronicleModel) renderPreview(theme chronicleTheme, width int, height in
 	metaTokens := []string{
 		theme.chip(titleCase(chronicleKindLabel(e.Kind)), true, true),
 		theme.chip(fmt.Sprintf("[%d]", e.Seq), true, false),
-		theme.chip(e.Timestamp.Format("2006-01-02 15:04"), true, false),
+		theme.chip(e.Timestamp.Local().Format("2006-01-02 15:04"), true, false),
 		theme.chip("Project: "+project, true, false),
 	}
 
@@ -467,36 +493,60 @@ func (m chronicleModel) renderQuickEntryOverlay(theme chronicleTheme) string {
 	return theme.modal(width).Render(strings.Join(lines, "\n"))
 }
 
-func (m chronicleModel) placeOverlay(base string, overlay string) string {
-	baseLines := strings.Split(base, "\n")
-	overlayLines := strings.Split(overlay, "\n")
-	if len(baseLines) == 0 {
+// placeOverlay composes an overlay in the middle of the base view using
+// Lip Gloss v2 layers instead of manual ANSI splicing. The overlay is padded
+// to a full-width band so the background never bleeds through the modal.
+func (m chronicleModel) placeOverlay(theme chronicleTheme, base string, overlay string) string {
+	if m.width <= 0 {
 		return overlay
 	}
 
-	startY := max(0, (len(baseLines)-len(overlayLines))/2)
-	for i, line := range overlayLines {
-		target := startY + i
-		if target >= len(baseLines) {
-			break
+	band := lipgloss.NewStyle().Background(theme.surfaceAlt)
+	lines := strings.Split(overlay, "\n")
+	for i, line := range lines {
+		line = ansi.Truncate(line, m.width, "")
+		if w := ansi.StringWidth(line); w < m.width {
+			line += band.Render(strings.Repeat(" ", m.width-w))
 		}
-
-		overlayLine := line
-		overlayWidth := ansi.StringWidth(overlayLine)
-		if overlayWidth > m.width {
-			overlayLine = ansi.Truncate(overlayLine, m.width, "")
-			overlayWidth = ansi.StringWidth(overlayLine)
-		}
-
-		startX := max(0, (m.width-overlayWidth)/2)
-		baseLine := strings.Repeat(" ", m.width)
-
-		left := ansi.Cut(baseLine, 0, startX)
-		rightStart := min(m.width, startX+overlayWidth)
-		right := ansi.Cut(baseLine, rightStart, m.width)
-		baseLines[target] = left + overlayLine + right
+		lines[i] = line
 	}
-	return strings.Join(baseLines, "\n")
+	overlay = strings.Join(lines, "\n")
+
+	baseHeight := lipgloss.Height(base)
+	overlayHeight := lipgloss.Height(overlay)
+	y := max(0, (baseHeight-overlayHeight)/2)
+
+	compositor := lipgloss.NewCompositor(
+		lipgloss.NewLayer(base),
+		lipgloss.NewLayer(overlay).X(0).Y(y).Z(1),
+	)
+
+	canvas := lipgloss.NewCanvas(m.width, baseHeight)
+	canvas.Compose(compositor)
+	return canvas.Render()
+}
+
+func (m chronicleModel) renderHelpOverlay(theme chronicleTheme) string {
+	width := min(72, max(48, m.width-12))
+
+	lines := []string{
+		theme.title().Render("Chronicle Help"),
+		theme.muted().Render("Keyboard and command reference"),
+		"",
+		theme.sectionTitle().Render("Keys"),
+		theme.body().Render("j/k, arrows   move"),
+		theme.body().Render("enter/space   expand or collapse"),
+		theme.body().Render("/  :  f       search, command, filters"),
+		theme.body().Render("n  r  tab     new entry, reload, inspect"),
+		theme.body().Render("q  esc        quit, close"),
+		"",
+		theme.sectionTitle().Render("Commands"),
+		theme.body().Render("add | new | record | decision [title]"),
+		theme.body().Render("filters · reload · clear · view <id> · help · quit"),
+		"",
+		theme.muted().Render("Esc closes help"),
+	}
+	return theme.modal(width).Render(strings.Join(lines, "\n"))
 }
 
 func chronicleFilterSummary(m chronicleModel) string {
@@ -514,29 +564,28 @@ func chronicleFilterSummary(m chronicleModel) string {
 }
 
 func chronicleFooterHints(theme chronicleTheme, m chronicleModel) []string {
-	tabHint := "tab inspect"
+	inspect := m.keys.Inspect
 	if m.focused == "input" {
-		tabHint = "tab search/command"
-	}
-	hints := []struct {
-		key   string
-		label string
-	}{
-		{"j/k", "move"},
-		{"enter/space", "toggle"},
-		{"/", "search"},
-		{":", "command"},
-		{"f", "filters"},
-		{"n", "new"},
-		{"r", "reload"},
-		{"tab", strings.TrimPrefix(tabHint, "tab ")},
-		{"esc", "close"},
-		{"q", "quit"},
+		inspect = key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "search/command"))
 	}
 
-	out := make([]string, 0, len(hints))
-	for _, hint := range hints {
-		out = append(out, theme.keycap(hint.key)+" "+theme.muted().Render(hint.label))
+	bindings := []key.Binding{
+		m.keys.MoveUp,
+		m.keys.Toggle,
+		m.keys.Search,
+		m.keys.Command,
+		m.keys.Filters,
+		m.keys.New,
+		m.keys.Reload,
+		inspect,
+		m.keys.Close,
+		m.keys.Quit,
+	}
+
+	out := make([]string, 0, len(bindings))
+	for _, binding := range bindings {
+		help := binding.Help()
+		out = append(out, theme.keycap(help.Key)+" "+theme.muted().Render(help.Desc))
 	}
 	return out
 }

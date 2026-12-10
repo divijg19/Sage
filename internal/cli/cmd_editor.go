@@ -9,65 +9,67 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var editorCmd = &cobra.Command{
-	Use:   "editor [command...]",
-	Short: "Set or show Sage's preferred editor",
-	Long: "Configure the editor Sage uses when opening entries.\n\n" +
-		"By default Sage uses $EDITOR. If you set a preferred editor via this command,\n" +
-		"it is stored in ~/.sage/config.json and used across shells.\n\n" +
-		"Sage tries to make GUI editors behave predictably by adding common blocking flags\n" +
-		"(for example: code/zed -> --wait) when launching the editor.\n\n" +
-		"Examples:\n" +
-		"  sage editor\n" +
-		"  sage editor list\n" +
-		"  sage editor code --wait\n" +
-		"  sage editor zed --wait\n" +
-		"  sage editor vim\n" +
-		"  sage editor nano\n" +
-		"  sage editor micro\n" +
-		"  sage editor --unset",
-	DisableFlagParsing: true,
-	Args:               cobra.ArbitraryArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		// With DisableFlagParsing we treat everything after `sage editor` as an argument,
-		// so editor commands like `zed --wait` work without needing `--`.
-		args = normalizeEditorArgs(args)
+func newEditorCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "editor [command...]",
+		Short: "Set or show Sage's preferred editor",
+		Long: "Configure the editor Sage uses when opening entries.\n\n" +
+			"By default Sage uses $EDITOR. If you set a preferred editor via this command,\n" +
+			"it is stored in ~/.sage/config.json and used across shells.\n\n" +
+			"Sage tries to make GUI editors behave predictably by adding common blocking flags\n" +
+			"(for example: code/zed -> --wait) when launching the editor.\n\n" +
+			"Examples:\n" +
+			"  sage editor\n" +
+			"  sage editor list\n" +
+			"  sage editor code --wait\n" +
+			"  sage editor zed --wait\n" +
+			"  sage editor vim\n" +
+			"  sage editor nano\n" +
+			"  sage editor micro\n" +
+			"  sage editor --unset",
+		DisableFlagParsing: true,
+		Args:               cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// With DisableFlagParsing we treat everything after `sage editor` as an argument,
+			// so editor commands like `zed --wait` work without needing `--`.
+			args = normalizeEditorArgs(args)
 
-		if len(args) == 0 {
-			printEditorsWithSelection()
-			return nil
-		}
-		if len(args) == 1 && (args[0] == "list" || args[0] == "--list") {
-			printEditorsWithSelection()
-			return nil
-		}
-		if len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
-			return cmd.Help()
-		}
-		if len(args) == 1 && args[0] == "--unset" {
-			if err := unsetConfiguredEditor(); err != nil {
+			if len(args) == 0 {
+				printEditorsWithSelection()
+				return nil
+			}
+			if len(args) == 1 && (args[0] == "list" || args[0] == "--list") {
+				printEditorsWithSelection()
+				return nil
+			}
+			if len(args) == 1 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
+				return cmd.Help()
+			}
+			if len(args) == 1 && args[0] == "--unset" {
+				if err := unsetConfiguredEditor(); err != nil {
+					return err
+				}
+				fmt.Println("Editor unset.")
+				printEditorsWithSelection()
+				return nil
+			}
+
+			editor := strings.TrimSpace(strings.Join(args, " "))
+			if editor == "" {
+				return fmt.Errorf("editor command cannot be empty")
+			}
+
+			if err := setConfiguredEditor(editor); err != nil {
 				return err
 			}
-			fmt.Println("Editor unset.")
+
+			fmt.Println("Editor set to:", editor)
+			fmt.Println("Runs as:", effectiveEditorInvocation(editor))
+			fmt.Println()
 			printEditorsWithSelection()
 			return nil
-		}
-
-		editor := strings.TrimSpace(strings.Join(args, " "))
-		if editor == "" {
-			return fmt.Errorf("editor command cannot be empty")
-		}
-
-		if err := setConfiguredEditor(editor); err != nil {
-			return err
-		}
-
-		fmt.Println("Editor set to:", editor)
-		fmt.Println("Runs as:", effectiveEditorInvocation(editor))
-		fmt.Println()
-		printEditorsWithSelection()
-		return nil
-	},
+		},
+	}
 }
 
 type detectedEditor struct {
@@ -115,7 +117,7 @@ func printEditorsWithSelection() {
 
 	selectedBin := ""
 	{
-		argv := strings.Fields(strings.TrimSpace(selected))
+		argv := splitCommandLine(strings.TrimSpace(selected))
 		if len(argv) > 0 {
 			selectedBin = argv[0]
 		}
@@ -134,7 +136,7 @@ func printEditorsWithSelection() {
 		}
 		foundAny = true
 		mark := " "
-		if c.bin == selectedBin {
+		if editorBaseName(c.bin) == editorBaseName(selectedBin) {
 			mark = "*"
 		}
 		line := fmt.Sprintf("%s %s (%s)", mark, c.bin, p)
@@ -191,7 +193,7 @@ func normalizeEditorArgs(args []string) []string {
 }
 
 func effectiveEditorInvocation(editor string) string {
-	argv := strings.Fields(strings.TrimSpace(editor))
+	argv := splitCommandLine(strings.TrimSpace(editor))
 	if len(argv) == 0 {
 		return "vi <file>"
 	}
@@ -202,8 +204,4 @@ func effectiveEditorInvocation(editor string) string {
 		return bin + " <file>"
 	}
 	return bin + " " + strings.Join(extra, " ") + " <file>"
-}
-
-func init() {
-	rootCmd.AddCommand(editorCmd)
 }

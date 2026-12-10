@@ -1,18 +1,21 @@
 package cli
 
 import (
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/muesli/termenv"
 )
 
+var updateChronicleGolden = flag.Bool("update", false, "update Chronicle golden files")
+
 func TestChronicleSnapshots(t *testing.T) {
-	lipgloss.SetColorProfile(termenv.ANSI256)
+	lipgloss.Writer.Profile = colorprofile.ANSI256
 
 	cases := map[string]chronicleModel{
 		"wide_default":    fixtureChronicleModel(140, 34),
@@ -29,7 +32,7 @@ func TestChronicleSnapshots(t *testing.T) {
 
 	for name, model := range cases {
 		t.Run(name, func(t *testing.T) {
-			raw := model.View()
+			raw := model.View().Content
 			if !strings.Contains(raw, "\x1b[") {
 				t.Fatalf("expected ANSI styling in raw view for %s", name)
 			}
@@ -43,6 +46,12 @@ func TestChronicleSnapshots(t *testing.T) {
 			}
 
 			actual := normalizeChronicleSnapshot(stripped)
+			if *updateChronicleGolden {
+				if err := os.WriteFile(goldenPath, []byte(actual+"\n"), 0o644); err != nil {
+					t.Fatalf("update golden %s: %v", goldenPath, err)
+				}
+				return
+			}
 			want := normalizeChronicleSnapshot(string(expected))
 			if actual != want {
 				t.Fatalf("snapshot mismatch for %s\nexpected:\n%s\nactual:\n%s", name, want, actual)

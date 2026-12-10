@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -20,21 +20,24 @@ func TestTruncateLinePreservesVisibleWidthForANSI(t *testing.T) {
 	}
 }
 
-func TestPlaceOverlayCentersANSIContent(t *testing.T) {
+func TestPlaceOverlayClearsBandAndDrawsOverlay(t *testing.T) {
 	m := chronicleModel{width: 20}
 	baseLine := strings.Repeat(".", 20)
 	base := strings.Join([]string{baseLine, baseLine, baseLine}, "\n")
 	overlay := lipgloss.NewStyle().Foreground(lipgloss.Color("39")).Render("BOX")
 
-	out := m.placeOverlay(base, overlay)
+	out := m.placeOverlay(newChronicleTheme(), base, overlay)
 	lines := strings.Split(out, "\n")
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 lines, got %d", len(lines))
 	}
 
 	center := ansi.Strip(lines[1])
-	if got, want := strings.Index(center, "BOX"), 8; got != want {
-		t.Fatalf("expected overlay at x=%d, got x=%d (%q)", want, got, center)
+	if !strings.HasPrefix(center, "BOX") {
+		t.Fatalf("expected overlay at the start of the band, got %q", center)
+	}
+	if strings.Contains(center, ".") {
+		t.Fatalf("expected the band to clear the base line, got %q", center)
 	}
 	if ansi.Strip(lines[0]) != baseLine || ansi.Strip(lines[2]) != baseLine {
 		t.Fatalf("expected non-target lines to remain unchanged")
@@ -46,7 +49,7 @@ func TestPlaceOverlayTruncatesTooWideOverlay(t *testing.T) {
 	base := strings.Repeat(".", 6)
 	overlay := lipgloss.NewStyle().Foreground(lipgloss.Color("39")).Render("ABCDEFGHI")
 
-	out := m.placeOverlay(base, overlay)
+	out := m.placeOverlay(newChronicleTheme(), base, overlay)
 	plain := ansi.Strip(out)
 	if got, want := ansi.StringWidth(plain), 6; got != want {
 		t.Fatalf("expected visible width %d, got %d (%q)", want, got, plain)
@@ -91,7 +94,7 @@ func TestChronicleViewFillsTerminalHeight(t *testing.T) {
 		{180, 44},
 	} {
 		m := fixtureChronicleModel(size.width, size.height)
-		lines := strings.Split(ansi.Strip(m.View()), "\n")
+		lines := strings.Split(ansi.Strip(m.View().Content), "\n")
 		if got := len(lines); got != size.height {
 			t.Fatalf("expected view %dx%d to fill terminal height, got %d lines", size.width, size.height, got)
 		}

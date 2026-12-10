@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/divijg19/sage/internal/event"
+	"github.com/divijg19/sage/internal/frontmatter"
 )
 
 type Status string
@@ -23,9 +24,8 @@ const (
 )
 
 type Store interface {
-	Append(e event.Event) error
-	Latest() (*event.Event, error)
-	LatestByProject(project string) (*event.Event, error)
+	Append(e event.Event) (int64, error)
+	Latest(filter event.Filter) (*event.Event, error)
 }
 
 type InitialBuffer struct {
@@ -62,7 +62,7 @@ func PrepareInitialBuffer(title string, explicitKind string, suggestedKind strin
 	seedKind := ResolveEditorKindSeed(explicitKind, suggestedKind)
 	body := templateBody
 	if strings.TrimSpace(body) == "" {
-		body = DefaultEditorTemplate(explicitKind)
+		body = DefaultEditorTemplate(seedKind)
 	}
 
 	body = EnsureFrontMatter(
@@ -82,7 +82,7 @@ func Finalize(req FinalizeRequest, deps Dependencies) (Result, error) {
 		return Result{Status: StatusCanceled}, nil
 	}
 
-	if NormalizeForComparison(req.Edited) == NormalizeForComparison(req.InitialBody) {
+	if normalizeEditorState(req.Edited) == normalizeEditorState(req.InitialBody) {
 		return Result{Status: StatusUnchanged}, nil
 	}
 
@@ -95,20 +95,16 @@ func Finalize(req FinalizeRequest, deps Dependencies) (Result, error) {
 		return Result{}, fmt.Errorf("title is required")
 	}
 
+	// The edited front matter is authoritative: if the user kept or changed a
+	// kind there, there is nothing left to ask about.
 	explicitKind := req.ExplicitKind
-	if editedKind != "" && !strings.EqualFold(editedKind, req.SeedKind) {
+	if editedKind != "" {
 		explicitKind = editedKind
 	}
 
 	content := strings.TrimSpace(cleaned)
 	if !IsMeaningfulContent(content) {
 		return Result{Status: StatusEmpty}, nil
-	}
-
-	if deps.EnsureTags != nil {
-		if err := deps.EnsureTags(req.Tags); err != nil {
-			return Result{}, err
-		}
 	}
 
 	if deps.ResolveKind == nil {
@@ -122,6 +118,13 @@ func Finalize(req FinalizeRequest, deps Dependencies) (Result, error) {
 
 	if deps.ConfirmSave != nil && !deps.ConfirmSave() {
 		return Result{Status: StatusCanceled}, nil
+	}
+
+	// Persist tag names only once the user actually decided to save.
+	if deps.EnsureTags != nil {
+		if err := deps.EnsureTags(req.Tags); err != nil {
+			return Result{}, err
+		}
 	}
 
 	if deps.Store == nil {
@@ -160,13 +163,11 @@ func Finalize(req FinalizeRequest, deps Dependencies) (Result, error) {
 		Tags:      append([]string(nil), req.Tags...),
 	}
 
-	if err := deps.Store.Append(e); err != nil {
+	seq, err := deps.Store.Append(e)
+	if err != nil {
 		return Result{}, err
 	}
-
-	if saved, err := latestForProject(deps.Store, req.Project); err == nil && saved != nil && saved.ID == e.ID {
-		e.Seq = saved.Seq
-	}
+	e.Seq = seq
 
 	return Result{
 		Status: StatusSaved,
@@ -175,10 +176,7 @@ func Finalize(req FinalizeRequest, deps Dependencies) (Result, error) {
 }
 
 func latestForProject(s Store, project string) (*event.Event, error) {
-	if strings.TrimSpace(project) != "" {
-		return s.LatestByProject(project)
-	}
-	return s.Latest()
+	return s.Latest(event.Filter{Project: project})
 }
 
 func PrepareEditorBody(tpl string, title string) string {
@@ -202,61 +200,7 @@ func ResolveEditorKindSeed(explicitKind string, suggested string) string {
 }
 
 func EnsureFrontMatter(body string, title string, kind string) string {
-	trimmed := strings.TrimLeft(body, "\n\r\t ")
-	if strings.HasPrefix(trimmed, "---\n") || strings.HasPrefix(trimmed, "---\r\n") || trimmed == "---" {
-		lines := strings.Split(trimmed, "\n")
-		end := -1
-		for i := 1; i < len(lines); i++ {
-			if strings.TrimSpace(lines[i]) == "---" {
-				end = i
-				break
-			}
-		}
-		if end == -1 {
-			return trimmed
-		}
-
-		hasTitle := false
-		hasKind := false
-		for i := 1; i < end; i++ {
-			l := strings.TrimSpace(lines[i])
-			if strings.HasPrefix(l, "title:") {
-				lines[i] = fmt.Sprintf("title: %s", yamlQuote(title))
-				hasTitle = true
-				continue
-			}
-			if strings.HasPrefix(l, "kind:") {
-				if kind != "" {
-					lines[i] = fmt.Sprintf("kind: %s", kind)
-				}
-				hasKind = true
-				continue
-			}
-		}
-
-		var insert []string
-		if !hasTitle {
-			insert = append(insert, fmt.Sprintf("title: %s", yamlQuote(title)))
-		}
-		if !hasKind && kind != "" {
-			insert = append(insert, fmt.Sprintf("kind: %s", kind))
-		}
-		if len(insert) == 0 {
-			return strings.Join(lines, "\n")
-		}
-
-		newLines := append([]string{}, lines[:1]...)
-		newLines = append(newLines, insert...)
-		newLines = append(newLines, lines[1:]...)
-		return strings.Join(newLines, "\n")
-	}
-
-	return fmt.Sprintf(
-		"---\ntitle: %s\nkind: %s\n---\n\n%s\n",
-		yamlQuote(title),
-		kind,
-		strings.TrimSpace(body),
-	)
+	return frontmatter.Set(body, title, kind)
 }
 
 func DefaultEditorTemplate(explicitKind string) string {
@@ -299,40 +243,11 @@ func ExtractMetaAndBodyFromEditor(raw string) (string, string, string) {
 		return "", "", ""
 	}
 
-	lines := strings.Split(trimmed, "\n")
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+	meta, body, ok := frontmatter.Parse(trimmed)
+	if !ok {
 		return "", "", StripBoilerplate(raw)
 	}
-
-	end := -1
-	for i := 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == "---" {
-			end = i
-			break
-		}
-	}
-	if end == -1 {
-		return "", "", StripBoilerplate(raw)
-	}
-
-	title := ""
-	kind := ""
-	for _, line := range lines[1:end] {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "title:") {
-			title = strings.TrimSpace(strings.TrimPrefix(line, "title:"))
-			title = strings.Trim(title, `"'`)
-			continue
-		}
-		if strings.HasPrefix(line, "kind:") {
-			kind = strings.TrimSpace(strings.TrimPrefix(line, "kind:"))
-			kind = strings.ToLower(strings.Trim(kind, `"'`))
-		}
-	}
-
-	body := strings.Join(lines[end+1:], "\n")
-	body = StripBoilerplate(body)
-	return title, kind, body
+	return strings.TrimSpace(meta.Title), strings.ToLower(strings.TrimSpace(meta.Kind)), StripBoilerplate(body)
 }
 
 func StripBoilerplate(s string) string {
@@ -347,9 +262,14 @@ func StripBoilerplate(s string) string {
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
-func NormalizeForComparison(raw string) string {
-	_, _, body := ExtractMetaAndBodyFromEditor(raw)
-	return NormalizePlainText(body)
+// normalizeEditorState compares everything the user can edit, including the
+// front-matter title and kind, so a title-only or kind-only edit still counts
+// as a change.
+func normalizeEditorState(raw string) string {
+	title, kind, body := ExtractMetaAndBodyFromEditor(raw)
+	return strings.TrimSpace(title) + "\x00" +
+		strings.ToLower(strings.TrimSpace(kind)) + "\x00" +
+		NormalizePlainText(body)
 }
 
 func NormalizePlainText(s string) string {
@@ -380,15 +300,6 @@ func IsMeaningfulContent(body string) bool {
 	}
 
 	return false
-}
-
-func yamlQuote(s string) string {
-	s = strings.ReplaceAll(s, "\\", "\\\\")
-	s = strings.ReplaceAll(s, "\"", "\\\"")
-	s = strings.ReplaceAll(s, "\n", "\\n")
-	s = strings.ReplaceAll(s, "\r", "\\r")
-	s = strings.ReplaceAll(s, "\t", "\\t")
-	return "\"" + s + "\""
 }
 
 func normalizeTagSet(tags []string) string {

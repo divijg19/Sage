@@ -5,64 +5,114 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/divijg19/sage/internal/event"
 	"github.com/spf13/cobra"
+
+	"github.com/divijg19/sage/internal/event"
 )
 
-var timelineTags []string
-var timelineAll bool
-var timelineProject string
+type timelineOptions struct {
+	tags    []string
+	all     bool
+	project string
+	since   string
+	until   string
+	limit   int
+	json    bool
+}
 
-var timelineCmd = &cobra.Command{
-	Use:   "timeline",
-	Short: "Show chronological history of entries",
-	Long: "Print a clean chronological view of entries from your global Sage log.\n" +
-		"Output is intentionally summary-only (timestamp, kind, title) to avoid noisy content.",
-	Example: "  sage timeline\n" +
-		"  sage timeline --tags auth\n" +
-		"  sage timeline --tags auth,backend",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		// 1. Open global store
-		s, err := openGlobalStore()
+func newTimelineCmd() *cobra.Command {
+	opts := &timelineOptions{}
+	cmd := &cobra.Command{
+		Use:   "timeline",
+		Short: "Show chronological history of entries",
+		Long: "Print a clean chronological view of entries from your global Sage log.\n" +
+			"Output is intentionally summary-only (timestamp, kind, title) to avoid noisy content.",
+		Example: "  sage timeline\n" +
+			"  sage timeline --tags auth\n" +
+			"  sage timeline --tags auth,backend\n" +
+			"  sage timeline --since 2026-01-01 --limit 20",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runTimeline(opts)
+		},
+	}
+
+	cmd.Flags().StringArrayVar(&opts.tags, "tags", nil, "filter by tags (repeatable or comma-separated)")
+	cmd.Flags().BoolVar(&opts.all, "all", false, "show entries from all projects")
+	cmd.Flags().StringVar(&opts.project, "project", "", "override project scope (ignores active project)")
+	cmd.Flags().StringVar(&opts.since, "since", "", "only entries at or after this time (RFC3339 or YYYY-MM-DD)")
+	cmd.Flags().StringVar(&opts.until, "until", "", "only entries at or before this time (RFC3339 or YYYY-MM-DD)")
+	cmd.Flags().IntVar(&opts.limit, "limit", 0, "show at most N most recent entries (0 = all)")
+	cmd.Flags().BoolVar(&opts.json, "json", false, "print machine-readable JSON")
+	return cmd
+}
+
+func runTimeline(opts *timelineOptions) error {
+	if opts.limit < 0 {
+		return fmt.Errorf("--limit must be >= 0")
+	}
+
+	project, _ := resolveProjectFilter(opts.project, opts.all)
+	filter := event.Filter{Project: project, Limit: opts.limit}
+
+	if strings.TrimSpace(opts.since) != "" {
+		t, err := parseTimeAt(opts.since, false)
 		if err != nil {
-			return err
+			return fmt.Errorf("invalid --since: %w", err)
 		}
-
-		// 2. Read all events
-		project, filter := resolveProjectFilter(timelineProject, timelineAll)
-		var events []event.Event
-		if filter {
-			events, err = s.ListByProject(project)
-		} else {
-			events, err = s.List()
-		}
+		filter.Since = t
+	}
+	if strings.TrimSpace(opts.until) != "" {
+		t, err := parseTimeAt(opts.until, true)
 		if err != nil {
-			return err
+			return fmt.Errorf("invalid --until: %w", err)
 		}
+		filter.Until = t
+	}
+	if !filter.Since.IsZero() && !filter.Until.IsZero() && filter.Since.After(filter.Until) {
+		return fmt.Errorf("--since must be before --until")
+	}
 
-		// 3. Print events
-		want := parseTags(timelineTags)
-		for _, e := range events {
-			if len(want) > 0 && !eventHasAnyTag(e, want) {
-				continue
-			}
-			printEvent(e)
+	s, err := openGlobalStore()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.Close() }()
+
+	events, err := s.List(filter)
+	if err != nil {
+		return err
+	}
+
+	want := parseTags(opts.tags)
+	matched := make([]event.Event, 0, len(events))
+	for _, e := range event.SortChronologically(events) {
+		if len(want) > 0 && !eventHasAnyTag(e, want) {
+			continue
 		}
+		matched = append(matched, e)
+	}
 
-		return nil
-	},
+	if opts.json {
+		out := make([]eventJSON, len(matched))
+		for i, e := range matched {
+			out[i] = eventSummaryJSON(e)
+		}
+		return writeJSON(out)
+	}
+
+	for _, e := range matched {
+		printEvent(e)
+	}
+	return nil
 }
 
 func printEvent(e event.Event) {
-	ts := e.Timestamp.Format("2006-01-02 15:04")
+	ts := e.Timestamp.Local().Format("2006-01-02 15:04")
 	kind := string(e.Kind)
 	if kind == "" {
 		kind = "record"
 	}
-	title := e.Title
-	if title == "" {
-		title = "(untitled)"
-	}
+	title := displayTitle(e.Title)
 
 	tagSuffix := ""
 	if len(e.Tags) > 0 {
@@ -75,13 +125,6 @@ func printEvent(e event.Event) {
 	}
 
 	fmt.Printf("[%d] [%s] %-8s %s%s\n", e.Seq, ts, kind, title, tagSuffix)
-}
-
-func init() {
-	timelineCmd.Flags().StringArrayVar(&timelineTags, "tags", nil, "filter by tags (repeatable or comma-separated)")
-	timelineCmd.Flags().BoolVar(&timelineAll, "all", false, "show entries from all projects")
-	timelineCmd.Flags().StringVar(&timelineProject, "project", "", "override project scope (ignores active project)")
-	rootCmd.AddCommand(timelineCmd)
 }
 
 func eventHasAnyTag(e event.Event, want []string) bool {

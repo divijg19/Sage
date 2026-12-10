@@ -6,6 +6,9 @@ Sage can install a safe `post-commit` hook that records a lightweight commit eve
 # Install into the current repo (backs up/chains existing hooks)
 sage hooks install
 
+# Overwrite an existing hook instead of backing it up
+sage hooks install --force
+
 # Check status
 sage hooks status
 

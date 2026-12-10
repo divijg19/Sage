@@ -213,7 +213,7 @@ func TestFinishQuickEntry_OutcomeStatuses(t *testing.T) {
 
 func appendChronicleEvent(t *testing.T, s entryflow.Store, e event.Event) {
 	t.Helper()
-	if err := s.Append(e); err != nil {
+	if _, err := s.Append(e); err != nil {
 		t.Fatalf("Append: %v", err)
 	}
 }

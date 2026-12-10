@@ -18,6 +18,9 @@ func resolveTitle(arg string, flag string) (string, error) {
 	if flag != "" {
 		return flag, nil
 	}
+	if !stdinIsTTY() {
+		return "", fmt.Errorf("title is required (pass it as an argument or use --title)")
+	}
 
 	title := prompt("Title: ")
 	if title == "" {
@@ -34,11 +37,19 @@ func resolveKind(
 	explicit string,
 	suggested string,
 ) (event.EntryKind, error) {
-
 	if explicit == "decision" || explicit == "d" {
 		return event.DecisionKind, nil
 	}
 	if explicit == "record" || explicit == "r" {
+		return event.RecordKind, nil
+	}
+
+	// Without a terminal there is nobody to answer the prompt; use the
+	// template's suggestion when there is one.
+	if !stdinIsTTY() {
+		if suggested == "decision" {
+			return event.DecisionKind, nil
+		}
 		return event.RecordKind, nil
 	}
 

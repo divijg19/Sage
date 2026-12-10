@@ -3,8 +3,11 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/divijg19/sage/internal/frontmatter"
 )
 
 func TestResolveEditorCommand_Precedence_ConfigOverEnv(t *testing.T) {
@@ -56,26 +59,39 @@ func TestResolveEditorCommand_Precedence_EDITORFallback(t *testing.T) {
 	}
 }
 
-func TestEnsureFrontMatter_InjectsAndQuotesTitle(t *testing.T) {
+func TestEnsureFrontMatter_InjectsAndRoundTripsTitle(t *testing.T) {
 	body := "# Notes\n\nSomething"
-	out := ensureFrontMatter(body, `Title: with "quotes"`, "record")
+	title := `Title: with "quotes" and: colons`
+	out := ensureFrontMatter(body, title, "record")
 
 	if !strings.HasPrefix(out, "---\n") {
 		t.Fatalf("expected front matter start, got: %q", out)
 	}
-	if !strings.Contains(out, "title: \"Title: with \\\"quotes\\\"\"\n") {
-		t.Fatalf("expected quoted title, got:\n%s", out)
+	meta, parsedBody, ok := frontmatter.Parse(out)
+	if !ok {
+		t.Fatalf("expected parseable front matter, got:\n%s", out)
 	}
-	if !strings.Contains(out, "kind: record\n") {
-		t.Fatalf("expected kind, got:\n%s", out)
+	if meta.Title != title {
+		t.Fatalf("expected title %q to round-trip, got %q", title, meta.Title)
+	}
+	if meta.Kind != "record" {
+		t.Fatalf("expected kind record, got %q", meta.Kind)
+	}
+	if !strings.Contains(parsedBody, "Something") {
+		t.Fatalf("expected body to survive, got:\n%s", parsedBody)
 	}
 }
 
 func TestEnsureFrontMatter_RewritesExistingTitle(t *testing.T) {
-	in := "---\ntitle: old\nkind: record\n---\n\n# Notes\n"
+	in := "---\ntitle: old\nkind: record\nowner: team\n---\n\n# Notes\n"
 	out := ensureFrontMatter(in, "new title", "record")
-	if !strings.Contains(out, "title: \"new title\"\n") {
+
+	meta, _, ok := frontmatter.Parse(out)
+	if !ok || meta.Title != "new title" {
 		t.Fatalf("expected title rewrite, got:\n%s", out)
+	}
+	if !strings.Contains(out, "owner: team") {
+		t.Fatalf("expected unrelated front matter to be preserved, got:\n%s", out)
 	}
 }
 
@@ -118,6 +134,16 @@ func TestConfig_SaveLoad_Unset(t *testing.T) {
 	// Ensure file remains inside ~/.sage
 	if filepath.Dir(path) != filepath.Join(home, ".sage") {
 		t.Fatalf("unexpected config dir: %s", filepath.Dir(path))
+	}
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat config: %v", err)
+		}
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("expected config mode 0600, got %04o", got)
+		}
 	}
 }
 

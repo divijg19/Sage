@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -17,7 +18,6 @@ func configPath() string {
 	if dir == "" {
 		return ""
 	}
-	_ = os.MkdirAll(dir, 0o755)
 	return filepath.Join(dir, "config.json")
 }
 
@@ -37,12 +37,14 @@ func loadConfig() (userConfig, error) {
 
 	var cfg userConfig
 	if err := json.Unmarshal(b, &cfg); err != nil {
-		return userConfig{}, err
+		return userConfig{}, fmt.Errorf("parse %s: %w", path, err)
 	}
 
 	return cfg, nil
 }
 
+// saveConfig writes atomically (temp file + rename) so a crash or concurrent
+// writer can never leave a half-written config behind.
 func saveConfig(cfg userConfig) error {
 	path := configPath()
 	if path == "" {
@@ -53,8 +55,32 @@ func saveConfig(cfg userConfig) error {
 	if err != nil {
 		return err
 	}
+	b = append(b, '\n')
 
-	return os.WriteFile(path, b, 0o600)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0o700)
+
+	tmp, err := os.CreateTemp(dir, ".config-*.json")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := replaceFile(tmpPath, path); err != nil {
+		return err
+	}
+	return nil
 }
 
 func getConfiguredEditor() (string, error) {
@@ -101,6 +127,7 @@ func setConfiguredTags(tags []string) error {
 }
 
 func ensureTagsConfigured(tags []string) error {
+	tags = parseTags(tags)
 	if len(tags) == 0 {
 		return nil
 	}
